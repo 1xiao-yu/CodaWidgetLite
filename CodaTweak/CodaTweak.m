@@ -29,6 +29,9 @@ static NSString * const kToggleNotification    = @"coda.widget.toggle";
 static __weak id gCapturedPlayer = nil;
 static NSString *gLastMediaRemoteResult = @"未发送";
 static BOOL gWidgetCenterAvailable = NO;
+static NSString *gLastRawTitle = @"";
+static NSString *gLastRawArtist = @"";
+static NSString *gQueueDiagnostic = @"未发布";
 
 // MARK: - App Group Resolution
 
@@ -166,6 +169,8 @@ static NSString *CodaGroupDiagnostic(void) {
         gLastMediaRemoteResult,
         gWidgetCenterAvailable ? @"可用" : @"不可用",
         CodaCurrentBackgroundMode()];
+    [s appendFormat:@"\n原始标题：%@\n原始歌手：%@\n队列状态：%@",
+        gLastRawTitle, gLastRawArtist, gQueueDiagnostic];
     return s;
 }
 
@@ -232,7 +237,10 @@ static void CodaPublishQueueWindow(NSString *currentTitle, NSString *currentArti
         NSDictionary *root = [NSJSONSerialization JSONObjectWithData:data
                                                              options:0 error:nil];
         NSArray *tracks = root[@"session"][@"tracks"];
-        if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) return;
+        if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) {
+            gQueueDiagnostic = @"队列为空";
+            return;
+        }
 
         NSInteger index = -1;
         for (NSInteger i = 0; i < (NSInteger)tracks.count; i++) {
@@ -251,7 +259,13 @@ static void CodaPublishQueueWindow(NSString *currentTitle, NSString *currentArti
                 break;
             }
         }
-        if (index < 0) return;
+        if (index < 0) {
+            gQueueDiagnostic = [NSString stringWithFormat:
+                @"队列%lu首，未匹配当前歌", (unsigned long)tracks.count];
+            return;
+        }
+        gQueueDiagnostic = [NSString stringWithFormat:
+            @"队列%lu首，当前第%ld首", (unsigned long)tracks.count, (long)index + 1];
 
         NSMutableArray *prev = [NSMutableArray array];
         NSMutableArray *next = [NSMutableArray array];
@@ -302,6 +316,8 @@ static void CodaSyncNowPlayingInfo(NSDictionary *info) {
         NSNumber *rate   = info[MPNowPlayingInfoPropertyPlaybackRate];
         BOOL isPlaying   = rate ? (rate.doubleValue > 0.01) : NO;
 
+        gLastRawTitle = title;
+        gLastRawArtist = artist;
         // Coda puts the current lyric line in title and "song · artist"
         // in artist. Show song + artist only, like the original widget.
         NSRange sep = [artist rangeOfString:@" · "];
