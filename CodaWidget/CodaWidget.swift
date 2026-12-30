@@ -176,12 +176,20 @@ private func predictTrack(direction: String) {
               let first = list.first,
               let title = first["title"] as? String, !title.isEmpty
         else { continue }
+        // Only predict when the queue window is fresh and matches the
+        // song currently shown; otherwise prediction can stick.
+        let current = defaults.string(forKey: CodaSharedConfig.keyTitle) ?? ""
+        let windowCurrent = window["current"] as? String ?? ""
+        let publishedAt = window["publishedAt"] as? Double ?? 0
+        guard windowCurrent == current,
+              Date().timeIntervalSince1970 - publishedAt < 120 else { return }
         let artist = first["artist"] as? String ?? ""
+        // Write to separate prediction keys, never overwrite the real
+        // synced values (overwriting blocked the correcting sync).
         for d in allDefaults {
-            d.set(title, forKey: CodaSharedConfig.keyTitle)
-            d.set(artist, forKey: CodaSharedConfig.keyArtist)
-            d.set(true, forKey: CodaSharedConfig.keyIsPlaying)
-            d.set(Date().timeIntervalSince1970, forKey: CodaSharedConfig.keyUpdatedAt)
+            d.set(title, forKey: "predictedTitle")
+            d.set(artist, forKey: "predictedArtist")
+            d.set(Date().timeIntervalSince1970, forKey: "predictedAt")
         }
         WidgetCenter.shared.reloadTimelines(ofKind: "CodaPlayerWidget")
         return
@@ -271,6 +279,7 @@ struct CodaProvider: TimelineProvider {
         var artist = ""
         var album = ""
         var isPlaying = false
+        var realUpdatedAt = 0.0
         for defaults in allDefaults {
             let t = (defaults.string(forKey: CodaSharedConfig.keyTitle) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -281,6 +290,19 @@ struct CodaProvider: TimelineProvider {
                 album = (defaults.string(forKey: CodaSharedConfig.keyAlbum) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 isPlaying = defaults.bool(forKey: CodaSharedConfig.keyIsPlaying)
+                realUpdatedAt = defaults.double(forKey: CodaSharedConfig.keyUpdatedAt)
+                break
+            }
+        }
+        // Fresh prediction (max 4s, newer than real sync) wins for text.
+        for defaults in allDefaults {
+            let predictedAt = defaults.double(forKey: "predictedAt")
+            if predictedAt > realUpdatedAt,
+               Date().timeIntervalSince1970 - predictedAt < 4,
+               let pt = defaults.string(forKey: "predictedTitle"), !pt.isEmpty {
+                title = pt
+                artist = defaults.string(forKey: "predictedArtist") ?? artist
+                isPlaying = true
                 break
             }
         }

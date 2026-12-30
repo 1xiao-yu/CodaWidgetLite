@@ -274,7 +274,9 @@ static void CodaPublishQueueWindow(NSString *currentTitle, NSString *currentArti
             [next addObject:@{@"title": track[@"name"] ?: @"",
                               @"artist": [names componentsJoinedByString:@"/"]}];
         }
-        NSDictionary *window = @{@"prev": prev, @"next": next};
+        NSDictionary *window = @{@"prev": prev, @"next": next,
+                                 @"current": currentTitle ?: @"",
+                                 @"publishedAt": @([[NSDate date] timeIntervalSince1970])};
         NSData *json = [NSJSONSerialization dataWithJSONObject:window
                                                        options:0 error:nil];
         NSString *jsonString = [[NSString alloc] initWithData:json
