@@ -109,6 +109,19 @@ enum WidgetBackgroundMode: String {
 
 // MARK: - App Intent (Play / Pause)
 
+// Send a MediaRemote command straight from the widget extension so it
+// reaches Coda even when the app process is suspended after pausing.
+// MRCommand: Play=0 Pause=1 Toggle=2 Stop=3 Next=4 Previous=5
+private func sendMediaRemoteCommand(_ command: Int32) {
+    typealias SendFn = @convention(c) (Int32, CFDictionary?) -> Bool
+    guard let handle = dlopen(
+        "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote",
+        RTLD_NOW),
+        let sym = dlsym(handle, "MRMediaRemoteSendCommand") else { return }
+    let send = unsafeBitCast(sym, to: SendFn.self)
+    _ = send(command, nil)
+}
+
 private func recordWidgetAction(_ action: String) {
     for defaults in CodaSharedConfig.allDefaults() {
         defaults.set(action, forKey: "lastWidgetAction")
@@ -132,6 +145,7 @@ struct TogglePlayIntent: AudioPlaybackIntent {
         }
 
         recordWidgetAction("toggle")
+        sendMediaRemoteCommand(current ? 1 : 0)
         // Notify Coda host app via Darwin notification
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterPostNotification(
@@ -154,6 +168,7 @@ struct NextTrackIntent: AudioPlaybackIntent {
     static var openAppWhenRun: Bool = false
     func perform() async throws -> some IntentResult {
         recordWidgetAction("next")
+        sendMediaRemoteCommand(4)
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("coda.widget.next" as CFString), nil, nil, true)
@@ -172,6 +187,7 @@ struct PreviousTrackIntent: AudioPlaybackIntent {
     static var openAppWhenRun: Bool = false
     func perform() async throws -> some IntentResult {
         recordWidgetAction("prev")
+        sendMediaRemoteCommand(5)
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("coda.widget.prev" as CFString), nil, nil, true)
@@ -394,14 +410,17 @@ private extension UIImage {
 // Blue beamed note matching the Coda app icon (embedded PNG, transparent).
 private struct AppNoteBadge: View {
     let size: CGFloat
+    var color: Color = .white
     private static let noteImage: UIImage? =
         Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAFEAAABoCAYAAACJ+hxTAAAEm0lEQVR4nO2dXYhUZRjHfzNuWGyUSyGLlWwkyFiZlUVWlLaaC6amYhF9QCEbREhFFNVVV0ZE6GVFdFMk3ShE5ceFGJRfeCP4kSl+4FJKYm0RFMR28TTsMM05e3b3ed73nTPP72Y/Zs7zf/lxZs77vrP7nAqDIzhj0gvMBe4DFgJ9wC7gNeBCxSX+j17gTuBh4FFg5hjPn9FlPaLEmQ7cwaiwGydQ48NOkngNcoYtQYTNUqr7SFkl9iBn2BJgBVCzDCuDxB5gHtAPrARuCT2AdpM4DblK9iMvybkxB1MnZYlXIZIeQoTdHnU0OaQi8UrgVuQMWw7cHXc44yOGxG5E2CJE2IIIY1AlpMSXgfcD5gUjhMRu4CIwNUBWFKoBMrZTYoFgL/FaZNFeaqwlzjeunwTWEnuN6yeBtcQpxvWTIMSFpfS4RAVcogIuUQGXqIBLVMAlKuASFXCJ+ZwFvgLO5z0plZ3tFDgFbAV2AgeBC02PbwYeb3Vgp0o8iwjbgQj7ucAxG+lgiUOMCjsA/DTBOr9nPVA2iecRYdsQYUMhQttZ4i+MCtsHnIs1kHaReAkR9jWwH3lPS4YUJQ4DW5AzbC9wOupoCpCCxM+Rudj3yDSj7YgpcQPwZsR8NWKuWEohEOJJ/CNSrgmxJP4ZKdcE34BQwCUq4BIVcIkKuEQFXKICLlEBl6iAS1TAJSrgEhVwiQq4RAVcogIuUQGXqIBLVMAlKuASFXCJCrhEBVyiAi5RAZeogEsszmVZD7jE4mR2r3OJxXkr6wGXWIwXyWl4lMIfeabKLGAx8DbSZzETlyj0IZ2iliF9ybrHc3CnSqwBa4FngJsmW6yTJE5HLg7rtQt3gsQrgE/I+JcyDcou8R5gj3VImfviDBBAINhL7DOun0UN+CZUmLXEF4zrt6ICHAkZaCnxSeBqw/pZvBI60ELi9cBHwKcGtceiArwXOnSyV+ce4DZkeRSlx3UTd8UIHa/EGrI0WkuaHYgfixFaROIiZKbfbzwWDRZHyBzOk7gOeW9rJyZyF4vJsqeVxJnAcdqzmW6Mm8tsbb46LwDO0J4CAX6IkPllo8Qa8t/v7cy2wHl/AUN1iV0EnuUbsTlw3hMwOtneEDjciqMBs/5GGn5QBS4HXg0YDrYXgNWGtRu5uf5NFVgVKLQRy/YFW4CThvVBNnhP1H+oAs8bB7aiuSOcNpad5p8Dvmj8RRfwoGFgFseM6/+KTLy1++zcS4uN3lgf3h8IkHEauYFEbgPJgmxCTriWO+WxJH4XKOcicv+DZydw7HHkpTsVeAn4J+uJFQZHYiyVusgZlCHzgDXIHSNnI58EDgM/Iq+Ovf99PZFxfEsqDI6cA67THOkYfEuc92EzqoTfgQ6+fW9NFfggYN4ZpIdrqagi04BQXTAfCJQTlPrVeSBA1tMk1oFTi7rEw8C7hjlvEOfTvyA0zhNfR24Pp81TwDsGdZOhebI9AHysVPsocAPwmVK9ZGm1YlkHLJ1Ezd3IBsAcIrZtDknWsm8H8tcEy5Ee1nkcQjZ170dWIgsp4TQmjwqDhVd93cg9l6cg+4G/EefTteT4FxkKmWCXBRolAAAAAElFTkSuQmCC").flatMap { UIImage(data: $0) }
     var body: some View {
         if let img = Self.noteImage {
             Image(uiImage: img)
+                .renderingMode(.template)
                 .resizable()
                 .scaledToFit()
                 .frame(width: size, height: size)
+                .foregroundStyle(color)
         } else {
             Image(systemName: "music.note")
                 .font(.system(size: size * 0.85, weight: .semibold))
@@ -537,7 +556,7 @@ struct CodaWidgetView: View {
                     placeholderBG: palette.placeholderCardBG
                 )
                 Spacer()
-                AppNoteBadge(size: 22)
+                AppNoteBadge(size: 22, color: palette.noteIconColor)
                     .padding(.top, 2)
             }
 
@@ -577,7 +596,7 @@ struct CodaWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Spacer()
-                    AppNoteBadge(size: 22)
+                    AppNoteBadge(size: 22, color: palette.noteIconColor)
                 }
 
                 Spacer(minLength: 4)
@@ -616,7 +635,7 @@ struct CodaWidgetView: View {
                     placeholderBG: palette.placeholderCardBG
                 )
                 Spacer()
-                AppNoteBadge(size: 26)
+                AppNoteBadge(size: 26, color: palette.noteIconColor)
                     .padding(.top, 4)
             }
 
