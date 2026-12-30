@@ -336,7 +336,18 @@ static void CodaSyncNowPlayingInfo(NSDictionary *info) {
                                    title, artist, album];
         BOOL coverPending = info[MPMediaItemPropertyArtwork] != nil &&
             ![coverKeyEarly isEqualToString:gLastCoverKey];
-        if ([syncKey isEqualToString:lastSyncKey] && !coverPending) return;
+        // Self-heal: if what the widget would read differs from the
+        // current song, never let dedupe block the correcting sync.
+        BOOL storedDiffers = NO;
+        for (NSUserDefaults *defaults in CodaAllWidgetDefaults()) {
+            NSString *stored = [defaults stringForKey:kKeyTitle];
+            if (stored.length > 0 && ![stored isEqualToString:title]) {
+                storedDiffers = YES;
+                break;
+            }
+        }
+        if ([syncKey isEqualToString:lastSyncKey] && !coverPending &&
+            !storedDiffers) return;
         lastSyncKey = syncKey;
         double updatedAt = [[NSDate date] timeIntervalSince1970];
 

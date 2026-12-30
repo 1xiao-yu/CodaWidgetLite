@@ -280,18 +280,20 @@ struct CodaProvider: TimelineProvider {
         var album = ""
         var isPlaying = false
         var realUpdatedAt = 0.0
+        // Use the suite with the newest sync, not the first with data:
+        // a stale suite must never shadow the current song.
         for defaults in allDefaults {
             let t = (defaults.string(forKey: CodaSharedConfig.keyTitle) ?? "")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            if !t.isEmpty {
+            let updatedAt = defaults.double(forKey: CodaSharedConfig.keyUpdatedAt)
+            if !t.isEmpty && updatedAt >= realUpdatedAt {
                 title = t
                 artist = (defaults.string(forKey: CodaSharedConfig.keyArtist) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 album = (defaults.string(forKey: CodaSharedConfig.keyAlbum) ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 isPlaying = defaults.bool(forKey: CodaSharedConfig.keyIsPlaying)
-                realUpdatedAt = defaults.double(forKey: CodaSharedConfig.keyUpdatedAt)
-                break
+                realUpdatedAt = updatedAt
             }
         }
         // Fresh prediction (max 4s, newer than real sync) wins for text.
