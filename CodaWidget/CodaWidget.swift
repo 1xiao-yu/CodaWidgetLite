@@ -174,7 +174,7 @@ struct NextTrackIntent: AudioPlaybackIntent {
             CFNotificationName("coda.widget.next" as CFString), nil, nil, true)
         // Track change takes a moment; reload a few times so the widget
         // picks up the new song without needing a pause.
-        for delay in [0.8, 1.8, 3.2] {
+        for delay in [0.4, 0.9, 1.6, 2.6, 4.0] {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             WidgetCenter.shared.reloadAllTimelines()
         }
@@ -193,7 +193,7 @@ struct PreviousTrackIntent: AudioPlaybackIntent {
             CFNotificationName("coda.widget.prev" as CFString), nil, nil, true)
         // Track change takes a moment; reload a few times so the widget
         // picks up the new song without needing a pause.
-        for delay in [0.8, 1.8, 3.2] {
+        for delay in [0.4, 0.9, 1.6, 2.6, 4.0] {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             WidgetCenter.shared.reloadAllTimelines()
         }
@@ -466,7 +466,7 @@ private struct ControlsRow: View {
                 Image(systemName: "backward.fill")
                     .font(.system(size: compact ? 10 : 12, weight: .semibold))
                     .foregroundStyle(palette.pillForeground)
-                    .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
+                    .frame(width: compact ? 26 : 30, height: compact ? 26 : 30)
                     .background(palette.pillBackground, in: Circle())
             }
             .buttonStyle(.plain)
@@ -477,7 +477,7 @@ private struct ControlsRow: View {
                 Image(systemName: "forward.fill")
                     .font(.system(size: compact ? 10 : 12, weight: .semibold))
                     .foregroundStyle(palette.pillForeground)
-                    .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
+                    .frame(width: compact ? 26 : 30, height: compact ? 26 : 30)
                     .background(palette.pillBackground, in: Circle())
             }
             .buttonStyle(.plain)
@@ -502,8 +502,8 @@ private struct PlayPillButton: View {
                     .fixedSize()
             }
             .foregroundStyle(palette.pillForeground)
-            .padding(.horizontal, compact ? 14 : 18)
-            .padding(.vertical, compact ? 6.5 : 8)
+            .padding(.horizontal, compact ? 20 : 26)
+            .padding(.vertical, compact ? 5 : 6)
             .background(palette.pillBackground, in: Capsule())
         }
         .buttonStyle(.plain)
@@ -518,7 +518,7 @@ struct CodaWidgetView: View {
     @Environment(\.colorScheme) private var colorScheme
 
     private var subtitleText: String {
-        let parts = [entry.artist, entry.album].filter { !$0.isEmpty }
+        let parts = [entry.artist].filter { !$0.isEmpty }
         return parts.joined(separator: " · ")
     }
 

@@ -192,7 +192,12 @@ static void CodaReloadWidgetTimelines(void) {
     dispatch_once(&onceToken, ^{
         dlopen("/System/Library/Frameworks/WidgetKit.framework/WidgetKit", RTLD_NOW);
     });
-    Class widgetCenterClass = NSClassFromString(@"WidgetCenter");
+    // WidgetCenter is a Swift class; its runtime name is mangled.
+    Class widgetCenterClass =
+        NSClassFromString(@"_TtC9WidgetKit12WidgetCenter");
+    if (!widgetCenterClass) {
+        widgetCenterClass = NSClassFromString(@"WidgetCenter");
+    }
     gWidgetCenterAvailable = widgetCenterClass != nil;
     if (!widgetCenterClass) return;
     SEL sharedSel = NSSelectorFromString(@"sharedCenter");
