@@ -1,0 +1,500 @@
+import SwiftUI
+import WidgetKit
+import AppIntents
+import UIKit
+
+// MARK: - Shared App Group & Keys
+
+enum CodaSharedConfig {
+    /// Primary App Group used by CodaTweak v2.6
+    static let primaryAppGroup = "group.wow.caicai.coda"
+
+    /// Shared UserDefaults keys
+    static let keyTitle = "title"
+    static let keyArtist = "artist"
+    static let keyAlbum = "album"
+    static let keyIsPlaying = "isPlaying"
+    static let keyUpdatedAt = "updatedAt"
+    static let keyBackgroundMode = "widgetBackgroundMode" // "system" | "dark" | "light" | "tint"
+
+    /// Shared cover filename inside the App Group container
+    static let coverFilename = "cover.jpg"
+
+    /// Darwin notification posted when tapping Play/Pause on the widget
+    static let toggleNotificationName = "coda.widget.toggle"
+
+    /// URL scheme to open Coda (with optional ?play=1 to resume when suspended)
+    static let openAppURL = URL(string: "coda-widget://open")!
+
+    /// Discover the active App Group identifier (supports SideStore/AltStore re-signed groups).
+    static func resolvedAppGroupID() -> String {
+        let fm = FileManager.default
+        if fm.containerURL(forSecurityApplicationGroupIdentifier: primaryAppGroup) != nil {
+            return primaryAppGroup
+        }
+        // Fallback: inspect embedded entitlements group list if available via Info.plist override
+        if let customGroup = Bundle.main.object(forInfoDictionaryKey: "CodaAppGroupIdentifier") as? String,
+           !customGroup.isEmpty,
+           fm.containerURL(forSecurityApplicationGroupIdentifier: customGroup) != nil {
+            return customGroup
+        }
+        return primaryAppGroup
+    }
+
+    static func sharedDefaults() -> UserDefaults? {
+        UserDefaults(suiteName: resolvedAppGroupID())
+    }
+
+    static func sharedContainerURL() -> URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: resolvedAppGroupID())
+    }
+}
+
+enum WidgetBackgroundMode: String {
+    case system
+    case dark
+    case light
+    case tint
+}
+
+// MARK: - App Intent (Play / Pause)
+
+struct TogglePlayIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "播放/暂停"
+    static var openAppWhenRun: Bool = false
+
+    func perform() async throws -> some IntentResult {
+        // Optimistically flip local playing state for instant button feedback
+        if let defaults = CodaSharedConfig.sharedDefaults() {
+            let current = defaults.bool(forKey: CodaSharedConfig.keyIsPlaying)
+            defaults.set(!current, forKey: CodaSharedConfig.keyIsPlaying)
+            defaults.set(Date().timeIntervalSince1970, forKey: CodaSharedConfig.keyUpdatedAt)
+        }
+
+        // Notify Coda host app via Darwin notification
+        let center = CFNotificationCenterGetDarwinNotifyCenter()
+        CFNotificationCenterPostNotification(
+            center,
+            CFNotificationName(CodaSharedConfig.toggleNotificationName as CFString),
+            nil,
+            nil,
+            true
+        )
+
+        WidgetCenter.shared.reloadAllTimelines()
+        return .result()
+    }
+}
+
+// MARK: - Timeline Entry & Provider
+
+struct CodaEntry: TimelineEntry {
+    let date: Date
+    let title: String
+    let artist: String
+    let album: String
+    let isPlaying: Bool
+    let artwork: UIImage?
+    let backgroundMode: WidgetBackgroundMode
+    let dominantColor: UIColor?
+}
+
+struct CodaProvider: TimelineProvider {
+    func placeholder(in context: Context) -> CodaEntry {
+        CodaEntry(
+            date: Date(),
+            title: "Favorite Songs",
+            artist: "Coda",
+            album: "",
+            isPlaying: false,
+            artwork: nil,
+            backgroundMode: .tint,
+            dominantColor: nil
+        )
+    }
+
+    func getSnapshot(in context: Context, completion: @escaping (CodaEntry) -> Void) {
+        completion(loadCurrentEntry())
+    }
+
+    func getTimeline(in context: Context, completion: @escaping (Timeline<CodaEntry>) -> Void) {
+        let entry = loadCurrentEntry()
+        // Periodic safety refresh (host app also triggers reloadAllTimelines on track/state changes)
+        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
+        completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
+    }
+
+    private func loadCurrentEntry() -> CodaEntry {
+        let defaults = CodaSharedConfig.sharedDefaults()
+        let title = (defaults?.string(forKey: CodaSharedConfig.keyTitle) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let artist = (defaults?.string(forKey: CodaSharedConfig.keyArtist) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let album = (defaults?.string(forKey: CodaSharedConfig.keyAlbum) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let isPlaying = defaults?.bool(forKey: CodaSharedConfig.keyIsPlaying) ?? false
+
+        let rawMode = defaults?.string(forKey: CodaSharedConfig.keyBackgroundMode) ?? WidgetBackgroundMode.tint.rawValue
+        let mode = WidgetBackgroundMode(rawValue: rawMode) ?? .tint
+
+        var artwork: UIImage?
+        if let containerURL = CodaSharedConfig.sharedContainerURL() {
+            let coverURL = containerURL.appendingPathComponent(CodaSharedConfig.coverFilename)
+            if let data = try? Data(contentsOf: coverURL) {
+                artwork = UIImage(data: data)
+            }
+        }
+
+        let dominant = artwork?.codaAverageColor()
+
+        return CodaEntry(
+            date: Date(),
+            title: title.isEmpty ? "暂无播放" : title,
+            artist: artist,
+            album: album,
+            isPlaying: isPlaying,
+            artwork: artwork,
+            backgroundMode: mode,
+            dominantColor: dominant
+        )
+    }
+}
+
+// MARK: - Visual Styling Helpers
+
+private struct WidgetPalette {
+    let background: AnyShapeStyle
+    let isDark: Bool
+
+    var primaryText: Color {
+        isDark ? .white : Color(white: 0.08)
+    }
+
+    var secondaryText: Color {
+        isDark ? Color.white.opacity(0.65) : Color.black.opacity(0.55)
+    }
+
+    var noteIconColor: Color {
+        isDark ? .white.opacity(0.92) : Color(white: 0.12)
+    }
+
+    var pillBackground: Color {
+        isDark ? Color.white.opacity(0.16) : Color.black.opacity(0.08)
+    }
+
+    var pillForeground: Color {
+        isDark ? .white : Color(white: 0.1)
+    }
+
+    var placeholderCardBG: Color {
+        isDark ? Color(white: 0.94) : Color(white: 0.92)
+    }
+}
+
+private func resolvePalette(
+    mode: WidgetBackgroundMode,
+    colorScheme: ColorScheme,
+    dominantColor: UIColor?
+) -> WidgetPalette {
+    switch mode {
+    case .dark:
+        return WidgetPalette(
+            background: AnyShapeStyle(Color(red: 0.12, green: 0.12, blue: 0.13)),
+            isDark: true
+        )
+    case .light:
+        return WidgetPalette(
+            background: AnyShapeStyle(Color(red: 0.96, green: 0.96, blue: 0.97)),
+            isDark: false
+        )
+    case .system:
+        let isDark = colorScheme == .dark
+        let bg = isDark
+            ? Color(red: 0.12, green: 0.12, blue: 0.13)
+            : Color(red: 0.96, green: 0.96, blue: 0.97)
+        return WidgetPalette(background: AnyShapeStyle(bg), isDark: isDark)
+    case .tint:
+        guard let dom = dominantColor else {
+            // Fallback to system appearance when no artwork is available
+            let isDark = colorScheme == .dark
+            let bg = isDark
+                ? Color(red: 0.12, green: 0.12, blue: 0.13)
+                : Color(red: 0.96, green: 0.96, blue: 0.97)
+            return WidgetPalette(background: AnyShapeStyle(bg), isDark: isDark)
+        }
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        dom.getRed(&r, green: &g, blue: &b, alpha: &a)
+        let luminance = 0.2126 * r + 0.7152 * g + 0.0722 * b
+        let isDark = luminance < 0.56
+
+        let topColor = Color(dom).opacity(isDark ? 0.92 : 0.85)
+        let bottomColor = isDark
+            ? Color(red: max(r * 0.42, 0.06), green: max(g * 0.42, 0.06), blue: max(b * 0.42, 0.08))
+            : Color(red: min(r * 0.68 + 0.30, 0.97), green: min(g * 0.68 + 0.30, 0.97), blue: min(b * 0.68 + 0.30, 0.98))
+
+        let gradient = LinearGradient(
+            colors: [topColor, bottomColor],
+            startPoint: .topLeading,
+            endPoint: .bottomTrailing
+        )
+        return WidgetPalette(background: AnyShapeStyle(gradient), isDark: isDark)
+    }
+}
+
+private extension UIImage {
+    func codaAverageColor() -> UIColor? {
+        guard let input = CIImage(image: self) else { return nil }
+        let extent = input.extent
+        let vector = CIVector(x: extent.origin.x, y: extent.origin.y, z: extent.size.width, w: extent.size.height)
+        guard let filter = CIFilter(name: "CIAreaAverage", parameters: [
+            kCIInputImageKey: input,
+            kCIInputExtentKey: vector
+        ]), let output = filter.outputImage else { return nil }
+
+        var bitmap = [UInt8](repeating: 0, count: 4)
+        let context = CIContext(options: [.workingColorSpace: kCFNull!])
+        context.render(
+            output,
+            toBitmap: &bitmap,
+            rowBytes: 4,
+            bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+            format: .RGBA8,
+            colorSpace: nil
+        )
+        return UIColor(
+            red: CGFloat(bitmap[0]) / 255.0,
+            green: CGFloat(bitmap[1]) / 255.0,
+            blue: CGFloat(bitmap[2]) / 255.0,
+            alpha: 1.0
+        )
+    }
+}
+
+// MARK: - Shared UI Components
+
+private struct ArtworkView: View {
+    let image: UIImage?
+    let size: CGFloat
+    let cornerRadius: CGFloat
+    let placeholderBG: Color
+
+    var body: some View {
+        Group {
+            if let img = image {
+                Image(uiImage: img)
+                    .resizable()
+                    .scaledToFill()
+            } else {
+                ZStack {
+                    placeholderBG
+                    Image(systemName: "star.fill")
+                        .font(.system(size: size * 0.42, weight: .semibold))
+                        .foregroundStyle(Color(red: 0.99, green: 0.22, blue: 0.30))
+                }
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+private struct PlayPillButton: View {
+    let isPlaying: Bool
+    let palette: WidgetPalette
+    let compact: Bool
+
+    var body: some View {
+        Button(intent: TogglePlayIntent()) {
+            HStack(spacing: compact ? 5 : 6) {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: compact ? 11 : 13, weight: .semibold))
+                Text(isPlaying ? "暂停" : "播放")
+                    .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
+            }
+            .foregroundStyle(palette.pillForeground)
+            .padding(.horizontal, compact ? 14 : 18)
+            .padding(.vertical, compact ? 6.5 : 8)
+            .background(palette.pillBackground, in: Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - Main Widget View (Small / Medium / Large)
+
+struct CodaWidgetView: View {
+    let entry: CodaEntry
+    @Environment(\.widgetFamily) private var family
+    @Environment(\.colorScheme) private var colorScheme
+
+    private var subtitleText: String {
+        let parts = [entry.artist, entry.album].filter { !$0.isEmpty }
+        return parts.joined(separator: " · ")
+    }
+
+    var body: some View {
+        let palette = resolvePalette(
+            mode: entry.backgroundMode,
+            colorScheme: colorScheme,
+            dominantColor: entry.dominantColor
+        )
+
+        Group {
+            switch family {
+            case .systemMedium:
+                mediumLayout(palette: palette)
+            case .systemLarge:
+                largeLayout(palette: palette)
+            default:
+                smallLayout(palette: palette)
+            }
+        }
+        .widgetURL(CodaSharedConfig.openAppURL)
+        .containerBackground(for: .widget) {
+            Rectangle().fill(palette.background)
+        }
+    }
+
+    // Apple Music Small Widget (matches reference screenshot)
+    private func smallLayout(palette: WidgetPalette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
+                ArtworkView(
+                    image: entry.artwork,
+                    size: 58,
+                    cornerRadius: 10,
+                    placeholderBG: palette.placeholderCardBG
+                )
+                Spacer()
+                Image(systemName: "music.note")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(palette.noteIconColor)
+                    .padding(.top, 2)
+            }
+
+            Spacer(minLength: 6)
+
+            Text(entry.title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(palette.primaryText)
+                .lineLimit(1)
+
+            if !subtitleText.isEmpty {
+                Text(subtitleText)
+                    .font(.system(size: 11.5, weight: .regular))
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+                    .padding(.top, 1)
+            }
+
+            Spacer(minLength: 8)
+
+            PlayPillButton(isPlaying: entry.isPlaying, palette: palette, compact: true)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(14)
+    }
+
+    // Unified Apple Music Medium Widget
+    private func mediumLayout(palette: WidgetPalette) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            ArtworkView(
+                image: entry.artwork,
+                size: 114,
+                cornerRadius: 14,
+                placeholderBG: palette.placeholderCardBG
+            )
+
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Spacer()
+                    Image(systemName: "music.note")
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(palette.noteIconColor)
+                }
+
+                Spacer(minLength: 4)
+
+                Text(entry.title)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(palette.primaryText)
+                    .lineLimit(1)
+
+                if !subtitleText.isEmpty {
+                    Text(subtitleText)
+                        .font(.system(size: 13, weight: .regular))
+                        .foregroundStyle(palette.secondaryText)
+                        .lineLimit(1)
+                        .padding(.top, 2)
+                }
+
+                Spacer(minLength: 10)
+
+                PlayPillButton(isPlaying: entry.isPlaying, palette: palette, compact: false)
+            }
+            .frame(maxHeight: .infinity)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(16)
+    }
+
+    // Unified Apple Music Large Widget
+    private func largeLayout(palette: WidgetPalette) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .top) {
+                ArtworkView(
+                    image: entry.artwork,
+                    size: 164,
+                    cornerRadius: 18,
+                    placeholderBG: palette.placeholderCardBG
+                )
+                Spacer()
+                Image(systemName: "music.note")
+                    .font(.system(size: 20, weight: .semibold))
+                    .foregroundStyle(palette.noteIconColor)
+                    .padding(.top, 4)
+            }
+
+            Spacer(minLength: 16)
+
+            Text(entry.title)
+                .font(.system(size: 22, weight: .semibold))
+                .foregroundStyle(palette.primaryText)
+                .lineLimit(2)
+
+            if !subtitleText.isEmpty {
+                Text(subtitleText)
+                    .font(.system(size: 15, weight: .regular))
+                    .foregroundStyle(palette.secondaryText)
+                    .lineLimit(1)
+                    .padding(.top, 4)
+            }
+
+            Spacer(minLength: 18)
+
+            PlayPillButton(isPlaying: entry.isPlaying, palette: palette, compact: false)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(20)
+    }
+}
+
+// MARK: - Widget & Bundle Declaration
+
+struct CodaPlayerWidget: Widget {
+    let kind: String = "CodaPlayerWidget"
+
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: kind, provider: CodaProvider()) { entry in
+            CodaWidgetView(entry: entry)
+        }
+        .configurationDisplayName("Coda 播放器")
+        .description("显示当前或上次播放的歌曲，支持直接播放/暂停。")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+        .contentMarginsDisabled()
+    }
+}
+
+@main
+struct CodaWidgetBundle: WidgetBundle {
+    var body: some Widget {
+        CodaPlayerWidget()
+    }
+}
