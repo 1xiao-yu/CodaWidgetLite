@@ -340,6 +340,26 @@ private extension UIImage {
 
 // MARK: - Shared UI Components
 
+// Coda app icon shown at the widget's top-right corner (embedded PNG).
+private struct AppIconBadge: View {
+    let size: CGFloat
+    private static let iconImage: UIImage? =
+        Data(base64Encoded: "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").flatMap { UIImage(data: $0) }
+
+    var body: some View {
+        if let icon = Self.iconImage {
+            Image(uiImage: icon)
+                .resizable()
+                .scaledToFill()
+                .frame(width: size, height: size)
+                .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+        } else {
+            Image(systemName: "music.note")
+                .font(.system(size: size * 0.8, weight: .semibold))
+        }
+    }
+}
+
 private struct ArtworkView: View {
     let image: UIImage?
     let size: CGFloat
@@ -434,9 +454,7 @@ struct CodaWidgetView: View {
                     placeholderBG: palette.placeholderCardBG
                 )
                 Spacer()
-                Image(systemName: "music.note")
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(palette.noteIconColor)
+                AppIconBadge(size: 20)
                     .padding(.top, 2)
             }
 
@@ -476,9 +494,7 @@ struct CodaWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Spacer()
-                    Image(systemName: "music.note")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(palette.noteIconColor)
+                    AppIconBadge(size: 20)
                 }
 
                 Spacer(minLength: 4)
@@ -517,9 +533,7 @@ struct CodaWidgetView: View {
                     placeholderBG: palette.placeholderCardBG
                 )
                 Spacer()
-                Image(systemName: "music.note")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(palette.noteIconColor)
+                AppIconBadge(size: 24)
                     .padding(.top, 4)
             }
 
