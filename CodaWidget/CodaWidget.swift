@@ -109,6 +109,13 @@ enum WidgetBackgroundMode: String {
 
 // MARK: - App Intent (Play / Pause)
 
+private func recordWidgetAction(_ action: String) {
+    for defaults in CodaSharedConfig.allDefaults() {
+        defaults.set(action, forKey: "lastWidgetAction")
+        defaults.set(Date().timeIntervalSince1970, forKey: "lastWidgetActionAt")
+    }
+}
+
 struct TogglePlayIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "播放/暂停"
     static var openAppWhenRun: Bool = false
@@ -124,6 +131,7 @@ struct TogglePlayIntent: AudioPlaybackIntent {
             defaults.set(Date().timeIntervalSince1970, forKey: CodaSharedConfig.keyUpdatedAt)
         }
 
+        recordWidgetAction("toggle")
         // Notify Coda host app via Darwin notification
         let center = CFNotificationCenterGetDarwinNotifyCenter()
         CFNotificationCenterPostNotification(
@@ -145,6 +153,7 @@ struct NextTrackIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "下一首"
     static var openAppWhenRun: Bool = false
     func perform() async throws -> some IntentResult {
+        recordWidgetAction("next")
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("coda.widget.next" as CFString), nil, nil, true)
@@ -156,6 +165,7 @@ struct PreviousTrackIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "上一首"
     static var openAppWhenRun: Bool = false
     func perform() async throws -> some IntentResult {
+        recordWidgetAction("prev")
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("coda.widget.prev" as CFString), nil, nil, true)

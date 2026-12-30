@@ -26,6 +26,9 @@ static NSString * const kKeyBackgroundMode     = @"widgetBackgroundMode";
 static NSString * const kCoverFilename         = @"cover.jpg";
 static NSString * const kToggleNotification    = @"coda.widget.toggle";
 
+static __weak id gCapturedPlayer = nil;
+static NSString *gLastMediaRemoteResult = @"未发送";
+
 // MARK: - App Group Resolution
 
 // Signing tools (LCSign etc.) may rename the App Group when the bundle ID
@@ -141,6 +144,24 @@ static NSString *CodaGroupDiagnostic(void) {
         BOOL ok = [fm containerURLForSecurityApplicationGroupIdentifier:group] != nil;
         [s appendFormat:@"\n%@ %@", ok ? @"✓" : @"✗", group];
     }
+    NSString *lastAction = nil;
+    double lastActionAt = 0;
+    for (NSUserDefaults *d in CodaAllWidgetDefaults()) {
+        double at = [d doubleForKey:@"lastWidgetActionAt"];
+        if (at > lastActionAt) {
+            lastActionAt = at;
+            lastAction = [d stringForKey:@"lastWidgetAction"];
+        }
+    }
+    NSString *when = lastActionAt > 0
+        ? [NSDateFormatter localizedStringFromDate:
+              [NSDate dateWithTimeIntervalSince1970:lastActionAt]
+                                         dateStyle:NSDateFormatterNoStyle
+                                         timeStyle:NSDateFormatterMediumStyle]
+        : @"无";
+    [s appendFormat:@"\n播放器捕获：%@\n最近小组件按键：%@ %@\n媒体控制发送：%@",
+        gCapturedPlayer ? @"是" : @"否", lastAction ?: @"无", when,
+        gLastMediaRemoteResult];
     return s;
 }
 
@@ -242,7 +263,6 @@ static void coda_hook_setNowPlayingInfo(id self, SEL _cmd, NSDictionary *info) {
 // Capture Coda's AVPlayer instance by hooking play/pause, then toggle it
 // directly. (MPRemoteCommandCenter has no public "invoke" API; the private
 // selector approach did not work on device.)
-static __weak id gCapturedPlayer = nil;
 static void (*orig_avplayer_play)(id, SEL);
 static void (*orig_avplayer_pause)(id, SEL);
 
@@ -287,8 +307,13 @@ static BOOL CodaSendMediaRemoteCommand(int command) {
                 handle, "MRMediaRemoteSendCommand");
         }
     });
-    if (!sendFn) return NO;
-    return sendFn(command, NULL) ? YES : NO;
+    if (!sendFn) {
+        gLastMediaRemoteResult = @"通道不可用";
+        return NO;
+    }
+    BOOL ok = sendFn(command, NULL) ? YES : NO;
+    gLastMediaRemoteResult = ok ? @"已发送" : @"发送被拒";
+    return ok;
 }
 
 static void CodaTogglePlaybackCallback(CFNotificationCenterRef center,
