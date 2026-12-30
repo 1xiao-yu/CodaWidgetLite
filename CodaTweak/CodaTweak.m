@@ -32,6 +32,7 @@ static BOOL gWidgetCenterAvailable = NO;
 static NSString *gLastRawTitle = @"";
 static NSString *gLastRawArtist = @"";
 static NSString *gQueueDiagnostic = @"未发布";
+static NSInteger gSyncCount = 0;
 
 // MARK: - App Group Resolution
 
@@ -169,8 +170,16 @@ static NSString *CodaGroupDiagnostic(void) {
         gLastMediaRemoteResult,
         gWidgetCenterAvailable ? @"可用" : @"不可用",
         CodaCurrentBackgroundMode()];
-    [s appendFormat:@"\n原始标题：%@\n原始歌手：%@\n队列状态：%@",
-        gLastRawTitle, gLastRawArtist, gQueueDiagnostic];
+    [s appendFormat:@"\n原始标题：%@\n原始歌手：%@\n队列状态：%@\n同步次数：%ld",
+        gLastRawTitle, gLastRawArtist, gQueueDiagnostic, (long)gSyncCount];
+    for (NSString *group in CodaCandidateAppGroups()) {
+        NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:group];
+        NSString *stored = [d stringForKey:kKeyTitle];
+        if (stored.length > 0) {
+            [s appendFormat:@"\n存:%@=%.0f", stored,
+                [d doubleForKey:kKeyUpdatedAt]];
+        }
+    }
     return s;
 }
 
@@ -346,9 +355,13 @@ static void CodaSyncNowPlayingInfo(NSDictionary *info) {
                 break;
             }
         }
+        static NSString *lastHealKey = nil;
+        BOOL heal = storedDiffers && ![syncKey isEqualToString:lastHealKey];
+        if (heal) lastHealKey = syncKey;
         if ([syncKey isEqualToString:lastSyncKey] && !coverPending &&
-            !storedDiffers) return;
+            !heal) return;
         lastSyncKey = syncKey;
+        gSyncCount++;
         double updatedAt = [[NSDate date] timeIntervalSince1970];
 
         // Write to every candidate group; the widget reads from all of them.
