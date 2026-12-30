@@ -163,19 +163,45 @@ struct TogglePlayIntent: AudioPlaybackIntent {
 
 // MARK: - Timeline Entry & Provider
 
+// Optimistically show the predicted next/previous track from the queue
+// window the tweak published, so switching feels instant. The real sync
+// confirms (or corrects) it a moment later.
+private func predictTrack(direction: String) {
+    let allDefaults = CodaSharedConfig.allDefaults()
+    for defaults in allDefaults {
+        guard let json = defaults.string(forKey: "queueWindow"),
+              let data = json.data(using: .utf8),
+              let window = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let list = window[direction] as? [[String: Any]],
+              let first = list.first,
+              let title = first["title"] as? String, !title.isEmpty
+        else { continue }
+        let artist = first["artist"] as? String ?? ""
+        for d in allDefaults {
+            d.set(title, forKey: CodaSharedConfig.keyTitle)
+            d.set(artist, forKey: CodaSharedConfig.keyArtist)
+            d.set(true, forKey: CodaSharedConfig.keyIsPlaying)
+            d.set(Date().timeIntervalSince1970, forKey: CodaSharedConfig.keyUpdatedAt)
+        }
+        WidgetCenter.shared.reloadTimelines(ofKind: "CodaPlayerWidget")
+        return
+    }
+}
+
 struct NextTrackIntent: AudioPlaybackIntent {
     static var title: LocalizedStringResource = "下一首"
     static var openAppWhenRun: Bool = false
     func perform() async throws -> some IntentResult {
         recordWidgetAction("next")
+        predictTrack(direction: "next")
         sendMediaRemoteCommand(4)
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("coda.widget.next" as CFString), nil, nil, true)
         // Track change takes a moment; reload a few times so the widget
         // picks up the new song without needing a pause.
-        for _ in 0..<6 {
-            try? await Task.sleep(nanoseconds: 400_000_000)
+        for _ in 0..<2 {
+            try? await Task.sleep(nanoseconds: 600_000_000)
             WidgetCenter.shared.reloadTimelines(ofKind: "CodaPlayerWidget")
         }
         return .result()
@@ -187,14 +213,15 @@ struct PreviousTrackIntent: AudioPlaybackIntent {
     static var openAppWhenRun: Bool = false
     func perform() async throws -> some IntentResult {
         recordWidgetAction("prev")
+        predictTrack(direction: "prev")
         sendMediaRemoteCommand(5)
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("coda.widget.prev" as CFString), nil, nil, true)
         // Track change takes a moment; reload a few times so the widget
         // picks up the new song without needing a pause.
-        for _ in 0..<6 {
-            try? await Task.sleep(nanoseconds: 400_000_000)
+        for _ in 0..<2 {
+            try? await Task.sleep(nanoseconds: 600_000_000)
             WidgetCenter.shared.reloadTimelines(ofKind: "CodaPlayerWidget")
         }
         return .result()

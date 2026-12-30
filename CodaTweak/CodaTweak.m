@@ -217,6 +217,75 @@ static void CodaReloadWidgetTimelines(void) {
 static void (*orig_setNowPlayingInfo)(id, SEL, NSDictionary *);
 static NSString *gLastCoverKey = nil;
 
+// Read Coda's playback queue (player-state.json) and publish the
+// previous/next 10 tracks so the widget can predict a track change
+// instantly instead of waiting for the next sync.
+static void CodaPublishQueueWindow(NSString *currentTitle, NSString *currentArtist) {
+    @try {
+        NSURL *support = [[NSFileManager defaultManager]
+            URLsForDirectory:NSApplicationSupportDirectory
+                   inDomains:NSUserDomainMask].firstObject;
+        NSURL *file = [[support URLByAppendingPathComponent:@"Coda"]
+            URLByAppendingPathComponent:@"player-state.json"];
+        NSData *data = [NSData dataWithContentsOfURL:file];
+        if (!data) return;
+        NSDictionary *root = [NSJSONSerialization JSONObjectWithData:data
+                                                             options:0 error:nil];
+        NSArray *tracks = root[@"session"][@"tracks"];
+        if (![tracks isKindOfClass:[NSArray class]] || tracks.count == 0) return;
+
+        NSInteger index = -1;
+        for (NSInteger i = 0; i < (NSInteger)tracks.count; i++) {
+            NSDictionary *track = tracks[i];
+            NSString *name = track[@"name"] ?: @"";
+            NSMutableArray *names = [NSMutableArray array];
+            for (NSDictionary *ar in track[@"ar"] ?: @[]) {
+                if (ar[@"name"]) [names addObject:ar[@"name"]];
+            }
+            NSString *artist = [names componentsJoinedByString:@"/"];
+            if ([name isEqualToString:currentTitle] &&
+                ([artist isEqualToString:currentArtist] ||
+                 [currentArtist containsString:artist] ||
+                 [artist containsString:currentArtist])) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) return;
+
+        NSMutableArray *prev = [NSMutableArray array];
+        NSMutableArray *next = [NSMutableArray array];
+        for (NSInteger i = index - 1; i >= 0 && prev.count < 10; i--) {
+            NSDictionary *track = tracks[i];
+            NSMutableArray *names = [NSMutableArray array];
+            for (NSDictionary *ar in track[@"ar"] ?: @[]) {
+                if (ar[@"name"]) [names addObject:ar[@"name"]];
+            }
+            [prev addObject:@{@"title": track[@"name"] ?: @"",
+                              @"artist": [names componentsJoinedByString:@"/"]}];
+        }
+        for (NSInteger i = index + 1;
+             i < (NSInteger)tracks.count && next.count < 10; i++) {
+            NSDictionary *track = tracks[i];
+            NSMutableArray *names = [NSMutableArray array];
+            for (NSDictionary *ar in track[@"ar"] ?: @[]) {
+                if (ar[@"name"]) [names addObject:ar[@"name"]];
+            }
+            [next addObject:@{@"title": track[@"name"] ?: @"",
+                              @"artist": [names componentsJoinedByString:@"/"]}];
+        }
+        NSDictionary *window = @{@"prev": prev, @"next": next};
+        NSData *json = [NSJSONSerialization dataWithJSONObject:window
+                                                       options:0 error:nil];
+        NSString *jsonString = [[NSString alloc] initWithData:json
+                                                     encoding:NSUTF8StringEncoding];
+        for (NSUserDefaults *defaults in CodaAllWidgetDefaults()) {
+            [defaults setObject:jsonString forKey:@"queueWindow"];
+        }
+    } @catch (__unused NSException *e) {
+    }
+}
+
 static void CodaSyncNowPlayingInfo(NSDictionary *info) {
     if (!info) return;
     static dispatch_queue_t syncQueue;
@@ -263,6 +332,7 @@ static void CodaSyncNowPlayingInfo(NSDictionary *info) {
             [defaults synchronize];
         }
 
+        CodaPublishQueueWindow(title, artist);
         dispatch_async(dispatch_get_main_queue(), ^{
             CodaReloadWidgetTimelines();
         });
@@ -271,7 +341,7 @@ static void CodaSyncNowPlayingInfo(NSDictionary *info) {
         NSString *coverKey = [NSString stringWithFormat:@"%@|%@|%@", title, artist, album];
         MPMediaItemArtwork *artwork = info[MPMediaItemPropertyArtwork];
         if (artwork && ![coverKey isEqualToString:gLastCoverKey]) {
-            UIImage *img = [artwork imageWithSize:CGSizeMake(240, 240)];
+            UIImage *img = [artwork imageWithSize:CGSizeMake(160, 160)];
             NSData *jpegData = img ? UIImageJPEGRepresentation(img, 0.85) : nil;
             if (jpegData) {
                 BOOL wrote = NO;
