@@ -209,10 +209,6 @@ static void CodaReloadWidgetTimelines(void) {
             ((void (*)(id, SEL, id))objc_msgSend)(center, reloadKindSel,
                                                    @"CodaPlayerWidget");
         }
-        SEL reloadSel = NSSelectorFromString(@"reloadAllTimelines");
-        if ([center respondsToSelector:reloadSel]) {
-            ((void (*)(id, SEL))objc_msgSend)(center, reloadSel);
-        }
     }
 }
 

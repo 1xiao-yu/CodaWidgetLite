@@ -156,7 +156,7 @@ struct TogglePlayIntent: AudioPlaybackIntent {
             true
         )
 
-        WidgetCenter.shared.reloadAllTimelines()
+        WidgetCenter.shared.reloadTimelines(ofKind: "CodaPlayerWidget")
         return .result()
     }
 }
@@ -174,9 +174,9 @@ struct NextTrackIntent: AudioPlaybackIntent {
             CFNotificationName("coda.widget.next" as CFString), nil, nil, true)
         // Track change takes a moment; reload a few times so the widget
         // picks up the new song without needing a pause.
-        for delay in [0.4, 0.9, 1.6, 2.6, 4.0] {
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            WidgetCenter.shared.reloadAllTimelines()
+        for _ in 0..<10 {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            WidgetCenter.shared.reloadTimelines(ofKind: "CodaPlayerWidget")
         }
         return .result()
     }
@@ -193,9 +193,9 @@ struct PreviousTrackIntent: AudioPlaybackIntent {
             CFNotificationName("coda.widget.prev" as CFString), nil, nil, true)
         // Track change takes a moment; reload a few times so the widget
         // picks up the new song without needing a pause.
-        for delay in [0.4, 0.9, 1.6, 2.6, 4.0] {
-            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
-            WidgetCenter.shared.reloadAllTimelines()
+        for _ in 0..<10 {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            WidgetCenter.shared.reloadTimelines(ofKind: "CodaPlayerWidget")
         }
         return .result()
     }
@@ -551,7 +551,7 @@ struct CodaWidgetView: View {
             HStack(alignment: .top) {
                 ArtworkView(
                     image: entry.artwork,
-                    size: 64,
+                    size: 70,
                     cornerRadius: 6,
                     placeholderBG: palette.placeholderCardBG
                 )
