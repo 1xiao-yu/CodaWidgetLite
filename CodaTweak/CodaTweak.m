@@ -160,6 +160,13 @@ static NSString *CodaCurrentBackgroundMode(void) {
 // MARK: - Widget Timeline Reload Helper
 
 static void CodaReloadWidgetTimelines(void) {
+    // WidgetKit is only weak-linked and may not be loaded in the host app;
+    // load it explicitly or NSClassFromString returns nil and the widget
+    // only refreshes on its own schedule (track/background changes lag).
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dlopen("/System/Library/Frameworks/WidgetKit.framework/WidgetKit", RTLD_NOW);
+    });
     Class widgetCenterClass = NSClassFromString(@"WidgetCenter");
     if (!widgetCenterClass) return;
     SEL sharedSel = NSSelectorFromString(@"sharedCenter");
@@ -232,13 +239,56 @@ static void coda_hook_setNowPlayingInfo(id self, SEL _cmd, NSDictionary *info) {
 
 // MARK: - Darwin Toggle Listener
 
+// Capture Coda's AVPlayer instance by hooking play/pause, then toggle it
+// directly. (MPRemoteCommandCenter has no public "invoke" API; the private
+// selector approach did not work on device.)
+static __weak id gCapturedPlayer = nil;
+static void (*orig_avplayer_play)(id, SEL);
+static void (*orig_avplayer_pause)(id, SEL);
+
+static void coda_hook_avplayer_play(id self, SEL _cmd) {
+    gCapturedPlayer = self;
+    if (orig_avplayer_play) orig_avplayer_play(self, _cmd);
+}
+
+static void coda_hook_avplayer_pause(id self, SEL _cmd) {
+    gCapturedPlayer = self;
+    if (orig_avplayer_pause) orig_avplayer_pause(self, _cmd);
+}
+
+static void CodaInstallPlayerHooks(void) {
+    dlopen("/System/Library/Frameworks/AVFoundation.framework/AVFoundation", RTLD_NOW);
+    Class playerClass = NSClassFromString(@"AVPlayer");
+    if (!playerClass) return;
+    Method play = class_getInstanceMethod(playerClass, @selector(play));
+    if (play) {
+        orig_avplayer_play = (void (*)(id, SEL))method_getImplementation(play);
+        method_setImplementation(play, (IMP)coda_hook_avplayer_play);
+    }
+    Method pause = class_getInstanceMethod(playerClass, @selector(pause));
+    if (pause) {
+        orig_avplayer_pause = (void (*)(id, SEL))method_getImplementation(pause);
+        method_setImplementation(pause, (IMP)coda_hook_avplayer_pause);
+    }
+}
+
 static void CodaTogglePlaybackCallback(CFNotificationCenterRef center,
                                        void *observer,
                                        CFStringRef name,
                                        const void *object,
                                        CFDictionaryRef userInfo) {
     dispatch_async(dispatch_get_main_queue(), ^{
-        // Route toggle through MPRemoteCommandCenter (works with Coda's native audio engine)
+        id player = gCapturedPlayer;
+        if (player) {
+            float rate = ((float (*)(id, SEL))objc_msgSend)(player, @selector(rate));
+            if (rate > 0.01f) {
+                ((void (*)(id, SEL))objc_msgSend)(player, @selector(pause));
+            } else {
+                ((void (*)(id, SEL))objc_msgSend)(player, @selector(play));
+            }
+            return;
+        }
+        // Fallback: private remote-command invoke
         MPRemoteCommandCenter *cc = [MPRemoteCommandCenter sharedCommandCenter];
         SEL targetSel = NSSelectorFromString(@"invokeCommandWithEvent:");
         if ([cc.togglePlayPauseCommand respondsToSelector:targetSel]) {
@@ -454,6 +504,9 @@ static void CodaTweakLiteInit(void) {
         orig_viewDidAppear = (void (*)(id, SEL, BOOL))method_getImplementation(mAppear);
         method_setImplementation(mAppear, (IMP)coda_hook_viewDidAppear);
     }
+
+    // 2.5 Capture AVPlayer for widget play/pause toggle
+    CodaInstallPlayerHooks();
 
     // 3. Listen for Play/Pause Darwin notification from CodaWidget
     CFNotificationCenterAddObserver(

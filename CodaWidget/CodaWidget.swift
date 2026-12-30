@@ -115,8 +115,11 @@ struct TogglePlayIntent: AudioPlaybackIntent {
 
     func perform() async throws -> some IntentResult {
         // Optimistically flip local playing state for instant button feedback
-        if let defaults = CodaSharedConfig.sharedDefaults() {
-            let current = defaults.bool(forKey: CodaSharedConfig.keyIsPlaying)
+        let allDefaults = CodaSharedConfig.allDefaults()
+        let current = allDefaults.first {
+            !($0.string(forKey: CodaSharedConfig.keyTitle) ?? "").isEmpty
+        }?.bool(forKey: CodaSharedConfig.keyIsPlaying) ?? false
+        for defaults in allDefaults {
             defaults.set(!current, forKey: CodaSharedConfig.keyIsPlaying)
             defaults.set(Date().timeIntervalSince1970, forKey: CodaSharedConfig.keyUpdatedAt)
         }
@@ -170,7 +173,7 @@ struct CodaProvider: TimelineProvider {
     func getTimeline(in context: Context, completion: @escaping (Timeline<CodaEntry>) -> Void) {
         let entry = loadCurrentEntry()
         // Periodic safety refresh (host app also triggers reloadAllTimelines on track/state changes)
-        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 15, to: Date()) ?? Date().addingTimeInterval(900)
+        let nextRefresh = Calendar.current.date(byAdding: .minute, value: 5, to: Date()) ?? Date().addingTimeInterval(300)
         completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
     }
 
@@ -436,7 +439,7 @@ struct CodaWidgetView: View {
                 Spacer()
                 Image(systemName: "music.note")
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(palette.noteIconColor)
                     .padding(.top, 2)
             }
 
@@ -478,7 +481,7 @@ struct CodaWidgetView: View {
                     Spacer()
                     Image(systemName: "music.note")
                         .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(palette.noteIconColor)
                 }
 
                 Spacer(minLength: 4)
@@ -519,7 +522,7 @@ struct CodaWidgetView: View {
                 Spacer()
                 Image(systemName: "music.note")
                     .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(palette.noteIconColor)
                     .padding(.top, 4)
             }
 
