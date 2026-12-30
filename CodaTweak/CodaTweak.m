@@ -1,0 +1,375 @@
+//
+//  CodaTweak.m (Lite - Widget Background Only)
+//
+//  Stripped-down CodaTweak retaining ONLY:
+//    1. Widget background mode selection (system / dark / light / tint, default: tint)
+//    2. Now-Playing metadata & artwork bridge to CodaWidget via App Group
+//    3. Play/Pause Darwin notification listener ("coda.widget.toggle")
+//    4. Two settings entries:
+//       - Top-left red "x插件" button on Coda's Settings navigation bar
+//       - Two-finger long press (0.6s) anywhere on the main window
+//
+
+#import <UIKit/UIKit.h>
+#import <MediaPlayer/MediaPlayer.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
+
+static NSString * const kPrimaryAppGroup       = @"group.wow.caicai.coda";
+static NSString * const kKeyTitle              = @"title";
+static NSString * const kKeyArtist             = @"artist";
+static NSString * const kKeyAlbum              = @"album";
+static NSString * const kKeyIsPlaying          = @"isPlaying";
+static NSString * const kKeyUpdatedAt          = @"updatedAt";
+static NSString * const kKeyBackgroundMode     = @"widgetBackgroundMode";
+static NSString * const kCoverFilename         = @"cover.jpg";
+static NSString * const kToggleNotification    = @"coda.widget.toggle";
+
+// MARK: - App Group Resolution
+
+static NSString *CodaResolveAppGroup(void) {
+    static NSString *cachedGroup = nil;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSFileManager *fm = [NSFileManager defaultManager];
+        if ([fm containerURLForSecurityApplicationGroupIdentifier:kPrimaryAppGroup] != nil) {
+            cachedGroup = kPrimaryAppGroup;
+            return;
+        }
+        // Fallback: inspect Info.plist custom override if re-signed with a custom group
+        NSString *override = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CodaAppGroupIdentifier"];
+        if (override.length > 0 && [fm containerURLForSecurityApplicationGroupIdentifier:override] != nil) {
+            cachedGroup = override;
+            return;
+        }
+        cachedGroup = kPrimaryAppGroup;
+    });
+    return cachedGroup;
+}
+
+static NSUserDefaults *CodaWidgetDefaults(void) {
+    return [[NSUserDefaults alloc] initWithSuiteName:CodaResolveAppGroup()];
+}
+
+static NSString *CodaCurrentBackgroundMode(void) {
+    NSString *mode = [CodaWidgetDefaults() stringForKey:kKeyBackgroundMode];
+    if ([mode isEqualToString:@"system"] ||
+        [mode isEqualToString:@"dark"] ||
+        [mode isEqualToString:@"light"] ||
+        [mode isEqualToString:@"tint"]) {
+        return mode;
+    }
+    return @"tint"; // Default: 融色模式
+}
+
+// MARK: - Widget Timeline Reload Helper
+
+static void CodaReloadWidgetTimelines(void) {
+    Class widgetCenterClass = NSClassFromString(@"WidgetCenter");
+    if (!widgetCenterClass) return;
+    SEL sharedSel = NSSelectorFromString(@"sharedCenter");
+    SEL reloadSel = NSSelectorFromString(@"reloadAllTimelines");
+    if ([widgetCenterClass respondsToSelector:sharedSel]) {
+        id center = ((id (*)(id, SEL))objc_msgSend)(widgetCenterClass, sharedSel);
+        if (center && [center respondsToSelector:reloadSel]) {
+            ((void (*)(id, SEL))objc_msgSend)(center, reloadSel);
+        }
+    }
+}
+
+// MARK: - Now Playing Info Sync Hook
+
+static void (*orig_setNowPlayingInfo)(id, SEL, NSDictionary *);
+static NSString *gLastCoverKey = nil;
+
+static void CodaSyncNowPlayingInfo(NSDictionary *info) {
+    if (!info) return;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        NSUserDefaults *defaults = CodaWidgetDefaults();
+        if (!defaults) return;
+
+        NSString *title  = info[MPMediaItemPropertyTitle] ?: @"";
+        NSString *artist = info[MPMediaItemPropertyArtist] ?: @"";
+        NSString *album  = info[MPMediaItemPropertyAlbumTitle] ?: @"";
+        NSNumber *rate   = info[MPNowPlayingInfoPropertyPlaybackRate];
+        BOOL isPlaying   = rate ? (rate.doubleValue > 0.01) : NO;
+
+        [defaults setObject:title forKey:kKeyTitle];
+        [defaults setObject:artist forKey:kKeyArtist];
+        [defaults setObject:album forKey:kKeyAlbum];
+        [defaults setBool:isPlaying forKey:kKeyIsPlaying];
+        [defaults setDouble:[[NSDate date] timeIntervalSince1970] forKey:kKeyUpdatedAt];
+
+        // Persist compressed cover image only when the track changes
+        NSString *coverKey = [NSString stringWithFormat:@"%@|%@|%@", title, artist, album];
+        MPMediaItemArtwork *artwork = info[MPMediaItemPropertyArtwork];
+        if (artwork && ![coverKey isEqualToString:gLastCoverKey]) {
+            UIImage *img = [artwork imageWithSize:CGSizeMake(240, 240)];
+            if (img) {
+                NSData *jpegData = UIImageJPEGRepresentation(img, 0.85);
+                NSURL *containerURL = [[NSFileManager defaultManager]
+                    containerURLForSecurityApplicationGroupIdentifier:CodaResolveAppGroup()];
+                if (jpegData && containerURL) {
+                    NSURL *coverURL = [containerURL URLByAppendingPathComponent:kCoverFilename];
+                    [jpegData writeToURL:coverURL atomically:YES];
+                    gLastCoverKey = coverKey;
+                }
+            }
+        }
+
+        [defaults synchronize];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CodaReloadWidgetTimelines();
+        });
+    });
+}
+
+static void coda_hook_setNowPlayingInfo(id self, SEL _cmd, NSDictionary *info) {
+    if (orig_setNowPlayingInfo) {
+        orig_setNowPlayingInfo(self, _cmd, info);
+    }
+    CodaSyncNowPlayingInfo(info);
+}
+
+// MARK: - Darwin Toggle Listener
+
+static void CodaTogglePlaybackCallback(CFNotificationCenterRef center,
+                                       void *observer,
+                                       CFStringRef name,
+                                       const void *object,
+                                       CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Route toggle through MPRemoteCommandCenter (works with Coda's native audio engine)
+        MPRemoteCommandCenter *cc = [MPRemoteCommandCenter sharedCommandCenter];
+        SEL targetSel = NSSelectorFromString(@"invokeCommandWithEvent:");
+        if ([cc.togglePlayPauseCommand respondsToSelector:targetSel]) {
+            MPRemoteCommandEvent *event = [[MPRemoteCommandEvent alloc] init];
+            ((void (*)(id, SEL, id))objc_msgSend)(cc.togglePlayPauseCommand, targetSel, event);
+        }
+    });
+}
+
+// MARK: - Minimal Settings Panel (Widget Background Only)
+
+@interface CodaLiteSettingsViewController : UITableViewController
+@end
+
+@implementation CodaLiteSettingsViewController {
+    NSArray<NSDictionary *> *_modes;
+}
+
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.title = @"小组件背景";
+    self.navigationItem.rightBarButtonItem =
+        [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemDone
+                                                      target:self
+                                                      action:@selector(closeSelf)];
+
+    _modes = @[
+        @{@"key": @"system", @"title": @"跟随系统", @"detail": @"随 iOS 深色/浅色外观自动切换"},
+        @{@"key": @"dark",   @"title": @"深色模式", @"detail": @"固定使用深灰背景与白色文字"},
+        @{@"key": @"light",  @"title": @"浅色模式", @"detail": @"固定使用浅灰背景与深色文字"},
+        @{@"key": @"tint",   @"title": @"融色模式", @"detail": @"提取封面主色生成柔和渐变背景（默认）"},
+    ];
+    [self.tableView registerClass:[UITableViewCell class] forCellReuseIdentifier:@"ModeCell"];
+}
+
+- (void)closeSelf {
+    [self dismissViewControllerAnimated:YES completion:nil];
+}
+
+- (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
+    return (NSInteger)_modes.count;
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
+    return @"小组件背景模式";
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return @"修改后立即刷新桌面小组件。";
+}
+
+- (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
+    UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:@"ModeCell"];
+    if (!cell) {
+        cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:@"ModeCell"];
+    }
+    NSDictionary *item = _modes[indexPath.row];
+    cell.textLabel.text = item[@"title"];
+    cell.detailTextLabel.text = item[@"detail"];
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    BOOL selected = [item[@"key"] isEqualToString:CodaCurrentBackgroundMode()];
+    cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
+    return cell;
+}
+
+- (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
+    [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    NSString *key = _modes[indexPath.row][@"key"];
+    NSUserDefaults *defaults = CodaWidgetDefaults();
+    [defaults setObject:key forKey:kKeyBackgroundMode];
+    [defaults synchronize];
+    CodaReloadWidgetTimelines();
+    [tableView reloadData];
+}
+
+@end
+
+// MARK: - Presentation & Settings Entries
+
+static UIViewController *CodaTopViewController(void) {
+    UIWindowScene *activeScene = nil;
+    for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+        if ([scene isKindOfClass:[UIWindowScene class]] &&
+            scene.activationState == UISceneActivationStateForegroundActive) {
+            activeScene = (UIWindowScene *)scene;
+            break;
+        }
+    }
+    UIWindow *window = activeScene.windows.firstObject;
+    UIViewController *vc = window.rootViewController;
+    while (vc.presentedViewController) {
+        vc = vc.presentedViewController;
+    }
+    return vc;
+}
+
+static void CodaPresentLiteSettings(void) {
+    UIViewController *top = CodaTopViewController();
+    if (!top || [top isKindOfClass:[CodaLiteSettingsViewController class]]) return;
+    if ([top isKindOfClass:[UINavigationController class]] &&
+        [((UINavigationController *)top).topViewController isKindOfClass:[CodaLiteSettingsViewController class]]) {
+        return;
+    }
+
+    CodaLiteSettingsViewController *settingsVC = [[CodaLiteSettingsViewController alloc] initWithStyle:UITableViewStyleInsetGrouped];
+    UINavigationController *nav = [[UINavigationController alloc] initWithRootViewController:settingsVC];
+    nav.modalPresentationStyle = UIModalPresentationFormSheet;
+    [top presentViewController:nav animated:YES completion:nil];
+}
+
+@interface CodaLiteEntryHandler : NSObject
++ (instancetype)shared;
+- (void)handleTwoFingerLongPress:(UILongPressGestureRecognizer *)gr;
+- (void)handleSettingsButtonTap:(id)sender;
+@end
+
+@implementation CodaLiteEntryHandler
+
++ (instancetype)shared {
+    static CodaLiteEntryHandler *inst;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        inst = [[CodaLiteEntryHandler alloc] init];
+    });
+    return inst;
+}
+
+- (void)handleTwoFingerLongPress:(UILongPressGestureRecognizer *)gr {
+    if (gr.state == UIGestureRecognizerStateBegan) {
+        CodaPresentLiteSettings();
+    }
+}
+
+- (void)handleSettingsButtonTap:(id)sender {
+    CodaPresentLiteSettings();
+}
+
+@end
+
+// Inject top-left red "x插件" button into Coda's Settings navigation bar
+static void CodaAttachSettingsButtonIfNeeded(UIViewController *vc) {
+    if (!vc.navigationItem) return;
+    NSString *title = vc.navigationItem.title ?: vc.title;
+    BOOL isSettings = [title isEqualToString:@"设置"] || [title.lowercaseString isEqualToString:@"settings"];
+    if (!isSettings) return;
+    if (vc.navigationItem.leftBarButtonItem.tag == 0xC0DA) return;
+
+    UIBarButtonItem *btn = [[UIBarButtonItem alloc]
+        initWithTitle:@"x插件"
+                style:UIBarButtonItemStylePlain
+               target:[CodaLiteEntryHandler shared]
+               action:@selector(handleSettingsButtonTap:)];
+    btn.tintColor = [UIColor systemRedColor];
+    btn.tag = 0xC0DA;
+    vc.navigationItem.leftBarButtonItem = btn;
+}
+
+static void (*orig_viewDidAppear)(id, SEL, BOOL);
+static void coda_hook_viewDidAppear(UIViewController *self, SEL _cmd, BOOL animated) {
+    if (orig_viewDidAppear) {
+        orig_viewDidAppear(self, _cmd, animated);
+    }
+    CodaAttachSettingsButtonIfNeeded(self);
+}
+
+static void CodaInstallTwoFingerGesture(void) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+        for (UIScene *scene in [UIApplication sharedApplication].connectedScenes) {
+            if (![scene isKindOfClass:[UIWindowScene class]]) continue;
+            for (UIWindow *window in ((UIWindowScene *)scene).windows) {
+                BOOL alreadyInstalled = NO;
+                for (UIGestureRecognizer *gr in window.gestureRecognizers) {
+                    if ([gr isKindOfClass:[UILongPressGestureRecognizer class]] &&
+                        ((UILongPressGestureRecognizer *)gr).numberOfTouchesRequired == 2 &&
+                        [gr.name isEqualToString:@"CodaLiteTwoFingerLP"]) {
+                        alreadyInstalled = YES;
+                        break;
+                    }
+                }
+                if (alreadyInstalled) continue;
+                UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc]
+                    initWithTarget:[CodaLiteEntryHandler shared]
+                            action:@selector(handleTwoFingerLongPress:)];
+                lp.numberOfTouchesRequired = 2;
+                lp.minimumPressDuration = 0.6;
+                lp.name = @"CodaLiteTwoFingerLP";
+                lp.cancelsTouchesInView = NO;
+                [window addGestureRecognizer:lp];
+            }
+        }
+    });
+}
+
+// MARK: - Constructor
+
+__attribute__((constructor))
+static void CodaTweakLiteInit(void) {
+    // Only run inside official Coda host binary
+    NSString *execName = [[NSProcessInfo processInfo] processName];
+    if (![execName isEqualToString:@"CodaIOS"]) return;
+
+    // 1. Hook MPNowPlayingInfoCenter setNowPlayingInfo:
+    Method mInfo = class_getInstanceMethod([MPNowPlayingInfoCenter class], @selector(setNowPlayingInfo:));
+    if (mInfo) {
+        orig_setNowPlayingInfo = (void (*)(id, SEL, NSDictionary *))method_getImplementation(mInfo);
+        method_setImplementation(mInfo, (IMP)coda_hook_setNowPlayingInfo);
+    }
+
+    // 2. Hook UIViewController viewDidAppear: to attach "x插件" button on Settings
+    Method mAppear = class_getInstanceMethod([UIViewController class], @selector(viewDidAppear:));
+    if (mAppear) {
+        orig_viewDidAppear = (void (*)(id, SEL, BOOL))method_getImplementation(mAppear);
+        method_setImplementation(mAppear, (IMP)coda_hook_viewDidAppear);
+    }
+
+    // 3. Listen for Play/Pause Darwin notification from CodaWidget
+    CFNotificationCenterAddObserver(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        NULL,
+        CodaTogglePlaybackCallback,
+        (__bridge CFStringRef)kToggleNotification,
+        NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately
+    );
+
+    // 4. Register two-finger long press gesture after window is ready
+    [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
+                                                      object:nil
+                                                       queue:[NSOperationQueue mainQueue]
+                                                  usingBlock:^(NSNotification * _Nonnull note) {
+        CodaInstallTwoFingerGesture();
+    }];
+}
