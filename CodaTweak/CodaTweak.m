@@ -223,7 +223,7 @@ static NSString *gLastCoverKey = nil;
 
 static void CodaSyncNowPlayingInfo(NSDictionary *info) {
     if (!info) return;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSString *title  = info[MPMediaItemPropertyTitle] ?: @"";
         NSString *artist = info[MPMediaItemPropertyArtist] ?: @"";
         NSString *album  = info[MPMediaItemPropertyAlbumTitle] ?: @"";
@@ -240,6 +240,10 @@ static void CodaSyncNowPlayingInfo(NSDictionary *info) {
             [defaults setDouble:updatedAt forKey:kKeyUpdatedAt];
             [defaults synchronize];
         }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            CodaReloadWidgetTimelines();
+        });
 
         // Persist compressed cover image only when the track changes
         NSString *coverKey = [NSString stringWithFormat:@"%@|%@|%@", title, artist, album];
@@ -569,7 +573,7 @@ static void CodaStartNowPlayingPoll(void) {
                         }
                     }
                 }
-                [NSThread sleepForTimeInterval:1.5];
+                [NSThread sleepForTimeInterval:0.5];
             }
         });
     });

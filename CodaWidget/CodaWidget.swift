@@ -551,7 +551,7 @@ struct CodaWidgetView: View {
             HStack(alignment: .top) {
                 ArtworkView(
                     image: entry.artwork,
-                    size: 58,
+                    size: 68,
                     cornerRadius: 10,
                     placeholderBG: palette.placeholderCardBG
                 )
@@ -575,12 +575,16 @@ struct CodaWidgetView: View {
                     .padding(.top, 1)
             }
 
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
 
             ControlsRow(isPlaying: entry.isPlaying, palette: palette, compact: true)
+
+            Spacer(minLength: 4)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(14)
+        .padding(.horizontal, 14)
+        .padding(.top, 14)
+        .padding(.bottom, 8)
     }
 
     // Unified Apple Music Medium Widget
@@ -630,7 +634,7 @@ struct CodaWidgetView: View {
             HStack(alignment: .top) {
                 ArtworkView(
                     image: entry.artwork,
-                    size: 164,
+                    size: 182,
                     cornerRadius: 18,
                     placeholderBG: palette.placeholderCardBG
                 )
@@ -654,12 +658,16 @@ struct CodaWidgetView: View {
                     .padding(.top, 4)
             }
 
-            Spacer(minLength: 18)
+            Spacer(minLength: 12)
 
             ControlsRow(isPlaying: entry.isPlaying, palette: palette, compact: false)
+
+            Spacer(minLength: 6)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .padding(20)
+        .padding(.horizontal, 20)
+        .padding(.top, 20)
+        .padding(.bottom, 12)
     }
 }
 
