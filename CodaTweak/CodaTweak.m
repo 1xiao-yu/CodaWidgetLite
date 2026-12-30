@@ -219,7 +219,12 @@ static NSString *gLastCoverKey = nil;
 
 static void CodaSyncNowPlayingInfo(NSDictionary *info) {
     if (!info) return;
-    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    static dispatch_queue_t syncQueue;
+    static dispatch_once_t syncOnce;
+    dispatch_once(&syncOnce, ^{
+        syncQueue = dispatch_queue_create("coda.widget.sync", DISPATCH_QUEUE_SERIAL);
+    });
+    dispatch_async(syncQueue, ^{
         NSString *title  = info[MPMediaItemPropertyTitle] ?: @"";
         NSString *artist = info[MPMediaItemPropertyArtist] ?: @"";
         NSString *album  = info[MPMediaItemPropertyAlbumTitle] ?: @"";
@@ -240,7 +245,11 @@ static void CodaSyncNowPlayingInfo(NSDictionary *info) {
         static NSString *lastSyncKey = nil;
         NSString *syncKey = [NSString stringWithFormat:@"%@|%@|%d",
                              title, artist, isPlaying];
-        if ([syncKey isEqualToString:lastSyncKey]) return;
+        NSString *coverKeyEarly = [NSString stringWithFormat:@"%@|%@|%@",
+                                   title, artist, album];
+        BOOL coverPending = info[MPMediaItemPropertyArtwork] != nil &&
+            ![coverKeyEarly isEqualToString:gLastCoverKey];
+        if ([syncKey isEqualToString:lastSyncKey] && !coverPending) return;
         lastSyncKey = syncKey;
         double updatedAt = [[NSDate date] timeIntervalSince1970];
 

@@ -174,8 +174,8 @@ struct NextTrackIntent: AudioPlaybackIntent {
             CFNotificationName("coda.widget.next" as CFString), nil, nil, true)
         // Track change takes a moment; reload a few times so the widget
         // picks up the new song without needing a pause.
-        for _ in 0..<10 {
-            try? await Task.sleep(nanoseconds: 300_000_000)
+        for _ in 0..<6 {
+            try? await Task.sleep(nanoseconds: 400_000_000)
             WidgetCenter.shared.reloadTimelines(ofKind: "CodaPlayerWidget")
         }
         return .result()
@@ -193,8 +193,8 @@ struct PreviousTrackIntent: AudioPlaybackIntent {
             CFNotificationName("coda.widget.prev" as CFString), nil, nil, true)
         // Track change takes a moment; reload a few times so the widget
         // picks up the new song without needing a pause.
-        for _ in 0..<10 {
-            try? await Task.sleep(nanoseconds: 300_000_000)
+        for _ in 0..<6 {
+            try? await Task.sleep(nanoseconds: 400_000_000)
             WidgetCenter.shared.reloadTimelines(ofKind: "CodaPlayerWidget")
         }
         return .result()
