@@ -332,18 +332,8 @@ static void CodaTogglePlaybackCallback(CFNotificationCenterRef center,
                                        CFStringRef name,
                                        const void *object,
                                        CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        if (CodaSendMediaRemoteCommand(2)) return; // TogglePlayPause
-        id player = gCapturedPlayer;
-        if (player) {
-            float rate = ((float (*)(id, SEL))objc_msgSend)(player, @selector(rate));
-            if (rate > 0.01f) {
-                ((void (*)(id, SEL))objc_msgSend)(player, @selector(pause));
-            } else {
-                ((void (*)(id, SEL))objc_msgSend)(player, @selector(play));
-            }
-        }
-    });
+    // Command already sent by the widget intent via MediaRemote.
+    gLastMediaRemoteResult = @"小组件直发";
 }
 
 static void CodaNextTrackCallback(CFNotificationCenterRef center,
@@ -351,9 +341,7 @@ static void CodaNextTrackCallback(CFNotificationCenterRef center,
                                   CFStringRef name,
                                   const void *object,
                                   CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        CodaSendMediaRemoteCommand(4); // NextTrack
-    });
+    gLastMediaRemoteResult = @"小组件直发";
 }
 
 static void CodaPreviousTrackCallback(CFNotificationCenterRef center,
@@ -361,9 +349,7 @@ static void CodaPreviousTrackCallback(CFNotificationCenterRef center,
                                       CFStringRef name,
                                       const void *object,
                                       CFDictionaryRef userInfo) {
-    dispatch_async(dispatch_get_main_queue(), ^{
-        CodaSendMediaRemoteCommand(5); // PreviousTrack
-    });
+    gLastMediaRemoteResult = @"小组件直发";
 }
 
 // MARK: - Minimal Settings Panel (Widget Background Only)
