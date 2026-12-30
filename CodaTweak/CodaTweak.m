@@ -229,6 +229,23 @@ static void CodaSyncNowPlayingInfo(NSDictionary *info) {
         NSString *album  = info[MPMediaItemPropertyAlbumTitle] ?: @"";
         NSNumber *rate   = info[MPNowPlayingInfoPropertyPlaybackRate];
         BOOL isPlaying   = rate ? (rate.doubleValue > 0.01) : NO;
+
+        // Coda puts the current lyric line in title and "song · artist"
+        // in artist. Show song + artist only, like the original widget.
+        NSRange sep = [artist rangeOfString:@" · "];
+        if (sep.location != NSNotFound) {
+            title = [artist substringToIndex:sep.location];
+            artist = [artist substringFromIndex:sep.location + sep.length];
+        }
+
+        // Dedupe: lyric lines change every few seconds; syncing/reloading
+        // for each one exhausts the widget refresh budget and delays
+        // real track changes. Only sync when song/artist/state changes.
+        static NSString *lastSyncKey = nil;
+        NSString *syncKey = [NSString stringWithFormat:@"%@|%@|%d",
+                             title, artist, isPlaying];
+        if ([syncKey isEqualToString:lastSyncKey]) return;
+        lastSyncKey = syncKey;
         double updatedAt = [[NSDate date] timeIntervalSince1970];
 
         // Write to every candidate group; the widget reads from all of them.

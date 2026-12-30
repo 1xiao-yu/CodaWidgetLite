@@ -551,8 +551,8 @@ struct CodaWidgetView: View {
             HStack(alignment: .top) {
                 ArtworkView(
                     image: entry.artwork,
-                    size: 68,
-                    cornerRadius: 10,
+                    size: 64,
+                    cornerRadius: 6,
                     placeholderBG: palette.placeholderCardBG
                 )
                 Spacer()
@@ -592,8 +592,8 @@ struct CodaWidgetView: View {
         HStack(alignment: .center, spacing: 14) {
             ArtworkView(
                 image: entry.artwork,
-                size: 114,
-                cornerRadius: 14,
+                size: 110,
+                cornerRadius: 8,
                 placeholderBG: palette.placeholderCardBG
             )
 
@@ -634,8 +634,8 @@ struct CodaWidgetView: View {
             HStack(alignment: .top) {
                 ArtworkView(
                     image: entry.artwork,
-                    size: 182,
-                    cornerRadius: 18,
+                    size: 176,
+                    cornerRadius: 12,
                     placeholderBG: palette.placeholderCardBG
                 )
                 Spacer()
