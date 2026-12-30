@@ -157,6 +157,12 @@ struct NextTrackIntent: AudioPlaybackIntent {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("coda.widget.next" as CFString), nil, nil, true)
+        // Track change takes a moment; reload a few times so the widget
+        // picks up the new song without needing a pause.
+        for delay in [0.8, 1.8, 3.2] {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            WidgetCenter.shared.reloadAllTimelines()
+        }
         return .result()
     }
 }
@@ -169,6 +175,12 @@ struct PreviousTrackIntent: AudioPlaybackIntent {
         CFNotificationCenterPostNotification(
             CFNotificationCenterGetDarwinNotifyCenter(),
             CFNotificationName("coda.widget.prev" as CFString), nil, nil, true)
+        // Track change takes a moment; reload a few times so the widget
+        // picks up the new song without needing a pause.
+        for delay in [0.8, 1.8, 3.2] {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            WidgetCenter.shared.reloadAllTimelines()
+        }
         return .result()
     }
 }
@@ -430,12 +442,12 @@ private struct ControlsRow: View {
     let compact: Bool
 
     var body: some View {
-        HStack(spacing: compact ? 12 : 16) {
+        HStack(spacing: compact ? 10 : 14) {
             Button(intent: PreviousTrackIntent()) {
                 Image(systemName: "backward.fill")
-                    .font(.system(size: compact ? 12 : 14, weight: .semibold))
+                    .font(.system(size: compact ? 10 : 12, weight: .semibold))
                     .foregroundStyle(palette.pillForeground)
-                    .frame(width: compact ? 34 : 40, height: compact ? 34 : 40)
+                    .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
                     .background(palette.pillBackground, in: Circle())
             }
             .buttonStyle(.plain)
@@ -444,9 +456,9 @@ private struct ControlsRow: View {
 
             Button(intent: NextTrackIntent()) {
                 Image(systemName: "forward.fill")
-                    .font(.system(size: compact ? 12 : 14, weight: .semibold))
+                    .font(.system(size: compact ? 10 : 12, weight: .semibold))
                     .foregroundStyle(palette.pillForeground)
-                    .frame(width: compact ? 34 : 40, height: compact ? 34 : 40)
+                    .frame(width: compact ? 28 : 34, height: compact ? 28 : 34)
                     .background(palette.pillBackground, in: Circle())
             }
             .buttonStyle(.plain)
@@ -467,6 +479,8 @@ private struct PlayPillButton: View {
                     .font(.system(size: compact ? 11 : 13, weight: .semibold))
                 Text(isPlaying ? "暂停" : "播放")
                     .font(.system(size: compact ? 12.5 : 14, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
             }
             .foregroundStyle(palette.pillForeground)
             .padding(.horizontal, compact ? 14 : 18)

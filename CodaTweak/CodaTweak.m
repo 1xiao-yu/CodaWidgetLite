@@ -28,6 +28,7 @@ static NSString * const kToggleNotification    = @"coda.widget.toggle";
 
 static __weak id gCapturedPlayer = nil;
 static NSString *gLastMediaRemoteResult = @"未发送";
+static BOOL gWidgetCenterAvailable = NO;
 
 // MARK: - App Group Resolution
 
@@ -134,6 +135,7 @@ static NSUserDefaults *CodaWidgetDefaults(void) {
     return [[NSUserDefaults alloc] initWithSuiteName:CodaResolveAppGroup()];
 }
 
+static NSString *CodaCurrentBackgroundMode(void);
 static NSString *CodaGroupDiagnostic(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSMutableString *s = [NSMutableString stringWithFormat:
@@ -159,9 +161,11 @@ static NSString *CodaGroupDiagnostic(void) {
                                          dateStyle:NSDateFormatterNoStyle
                                          timeStyle:NSDateFormatterMediumStyle]
         : @"无";
-    [s appendFormat:@"\n播放器捕获：%@\n最近小组件按键：%@ %@\n媒体控制发送：%@",
+    [s appendFormat:@"\n播放器捕获：%@\n最近小组件按键：%@ %@\n媒体控制发送：%@\n刷新通道：%@\n当前背景读回：%@",
         gCapturedPlayer ? @"是" : @"否", lastAction ?: @"无", when,
-        gLastMediaRemoteResult];
+        gLastMediaRemoteResult,
+        gWidgetCenterAvailable ? @"可用" : @"不可用",
+        CodaCurrentBackgroundMode()];
     return s;
 }
 
@@ -189,12 +193,19 @@ static void CodaReloadWidgetTimelines(void) {
         dlopen("/System/Library/Frameworks/WidgetKit.framework/WidgetKit", RTLD_NOW);
     });
     Class widgetCenterClass = NSClassFromString(@"WidgetCenter");
+    gWidgetCenterAvailable = widgetCenterClass != nil;
     if (!widgetCenterClass) return;
     SEL sharedSel = NSSelectorFromString(@"sharedCenter");
-    SEL reloadSel = NSSelectorFromString(@"reloadAllTimelines");
     if ([widgetCenterClass respondsToSelector:sharedSel]) {
         id center = ((id (*)(id, SEL))objc_msgSend)(widgetCenterClass, sharedSel);
-        if (center && [center respondsToSelector:reloadSel]) {
+        if (!center) return;
+        SEL reloadKindSel = NSSelectorFromString(@"reloadTimelinesOfKind:");
+        if ([center respondsToSelector:reloadKindSel]) {
+            ((void (*)(id, SEL, id))objc_msgSend)(center, reloadKindSel,
+                                                   @"CodaPlayerWidget");
+        }
+        SEL reloadSel = NSSelectorFromString(@"reloadAllTimelines");
+        if ([center respondsToSelector:reloadSel]) {
             ((void (*)(id, SEL))objc_msgSend)(center, reloadSel);
         }
     }
@@ -420,6 +431,10 @@ static void CodaPreviousTrackCallback(CFNotificationCenterRef center,
         [defaults synchronize];
     }
     CodaReloadWidgetTimelines();
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ CodaReloadWidgetTimelines(); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.0 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ CodaReloadWidgetTimelines(); });
     [tableView reloadData];
 }
 
@@ -541,6 +556,34 @@ static void CodaInstallTwoFingerGesture(void) {
     });
 }
 
+// Poll now-playing info so track changes sync even if Coda does not call
+// setNowPlayingInfo: again while playing.
+static void CodaStartNowPlayingPoll(void) {
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            NSString *lastKey = nil;
+            while (YES) {
+                @autoreleasepool {
+                    NSDictionary *info =
+                        [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo;
+                    if (info) {
+                        NSString *key = [NSString stringWithFormat:@"%@|%@|%@",
+                            info[MPMediaItemPropertyTitle] ?: @"",
+                            info[MPMediaItemPropertyArtist] ?: @"",
+                            info[MPNowPlayingInfoPropertyPlaybackRate] ?: @0];
+                        if (![key isEqualToString:lastKey]) {
+                            lastKey = key;
+                            CodaSyncNowPlayingInfo(info);
+                        }
+                    }
+                }
+                [NSThread sleepForTimeInterval:1.5];
+            }
+        });
+    });
+}
+
 // MARK: - Constructor
 
 __attribute__((constructor))
@@ -591,6 +634,8 @@ static void CodaTweakLiteInit(void) {
         NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately
     );
+
+    CodaStartNowPlayingPoll();
 
     // 4. Register two-finger long press gesture after window is ready
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification
