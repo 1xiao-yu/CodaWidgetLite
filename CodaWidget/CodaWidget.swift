@@ -141,6 +141,28 @@ struct TogglePlayIntent: AudioPlaybackIntent {
 
 // MARK: - Timeline Entry & Provider
 
+struct NextTrackIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "下一首"
+    static var openAppWhenRun: Bool = false
+    func perform() async throws -> some IntentResult {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("coda.widget.next" as CFString), nil, nil, true)
+        return .result()
+    }
+}
+
+struct PreviousTrackIntent: AudioPlaybackIntent {
+    static var title: LocalizedStringResource = "上一首"
+    static var openAppWhenRun: Bool = false
+    func perform() async throws -> some IntentResult {
+        CFNotificationCenterPostNotification(
+            CFNotificationCenterGetDarwinNotifyCenter(),
+            CFNotificationName("coda.widget.prev" as CFString), nil, nil, true)
+        return .result()
+    }
+}
+
 struct CodaEntry: TimelineEntry {
     let date: Date
     let title: String
@@ -199,10 +221,14 @@ struct CodaProvider: TimelineProvider {
         }
 
         var rawMode = WidgetBackgroundMode.tint.rawValue
+        var bestUpdatedAt = -1.0
         for defaults in allDefaults {
             if let value = defaults.string(forKey: CodaSharedConfig.keyBackgroundMode) {
-                rawMode = value
-                break
+                let updatedAt = defaults.double(forKey: CodaSharedConfig.keyUpdatedAt)
+                if updatedAt >= bestUpdatedAt {
+                    bestUpdatedAt = updatedAt
+                    rawMode = value
+                }
             }
         }
         let mode = WidgetBackgroundMode(rawValue: rawMode) ?? .tint
@@ -343,6 +369,24 @@ private extension UIImage {
 
 // MARK: - Shared UI Components
 
+// Blue beamed note matching the Coda app icon (embedded PNG, transparent).
+private struct AppNoteBadge: View {
+    let size: CGFloat
+    private static let noteImage: UIImage? =
+        Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAFEAAABoCAYAAACJ+hxTAAAEm0lEQVR4nO2dXYhUZRjHfzNuWGyUSyGLlWwkyFiZlUVWlLaaC6amYhF9QCEbREhFFNVVV0ZE6GVFdFMk3ShE5ceFGJRfeCP4kSl+4FJKYm0RFMR28TTsMM05e3b3ed73nTPP72Y/Zs7zf/lxZs77vrP7nAqDIzhj0gvMBe4DFgJ9wC7gNeBCxSX+j17gTuBh4FFg5hjPn9FlPaLEmQ7cwaiwGydQ48NOkngNcoYtQYTNUqr7SFkl9iBn2BJgBVCzDCuDxB5gHtAPrARuCT2AdpM4DblK9iMvybkxB1MnZYlXIZIeQoTdHnU0OaQi8UrgVuQMWw7cHXc44yOGxG5E2CJE2IIIY1AlpMSXgfcD5gUjhMRu4CIwNUBWFKoBMrZTYoFgL/FaZNFeaqwlzjeunwTWEnuN6yeBtcQpxvWTIMSFpfS4RAVcogIuUQGXqIBLVMAlKuASFXCJ+ZwFvgLO5z0plZ3tFDgFbAV2AgeBC02PbwYeb3Vgp0o8iwjbgQj7ucAxG+lgiUOMCjsA/DTBOr9nPVA2iecRYdsQYUMhQttZ4i+MCtsHnIs1kHaReAkR9jWwH3lPS4YUJQ4DW5AzbC9wOupoCpCCxM+Rudj3yDSj7YgpcQPwZsR8NWKuWEohEOJJ/CNSrgmxJP4ZKdcE34BQwCUq4BIVcIkKuEQFXKICLlEBl6iAS1TAJSrgEhVwiQq4RAVcogIuUQGXqIBLVMAlKuASFXCJCrhEBVyiAi5RAZeogEsszmVZD7jE4mR2r3OJxXkr6wGXWIwXyWl4lMIfeabKLGAx8DbSZzETlyj0IZ2iliF9ybrHc3CnSqwBa4FngJsmW6yTJE5HLg7rtQt3gsQrgE/I+JcyDcou8R5gj3VImfviDBBAINhL7DOun0UN+CZUmLXEF4zrt6ICHAkZaCnxSeBqw/pZvBI60ELi9cBHwKcGtceiArwXOnSyV+ce4DZkeRSlx3UTd8UIHa/EGrI0WkuaHYgfixFaROIiZKbfbzwWDRZHyBzOk7gOeW9rJyZyF4vJsqeVxJnAcdqzmW6Mm8tsbb46LwDO0J4CAX6IkPllo8Qa8t/v7cy2wHl/AUN1iV0EnuUbsTlw3hMwOtneEDjciqMBs/5GGn5QBS4HXg0YDrYXgNWGtRu5uf5NFVgVKLQRy/YFW4CThvVBNnhP1H+oAs8bB7aiuSOcNpad5p8Dvmj8RRfwoGFgFseM6/+KTLy1++zcS4uN3lgf3h8IkHEauYFEbgPJgmxCTriWO+WxJH4XKOcicv+DZydw7HHkpTsVeAn4J+uJFQZHYiyVusgZlCHzgDXIHSNnI58EDgM/Iq+Ovf99PZFxfEsqDI6cA67THOkYfEuc92EzqoTfgQ6+fW9NFfggYN4ZpIdrqagi04BQXTAfCJQTlPrVeSBA1tMk1oFTi7rEw8C7hjlvEOfTvyA0zhNfR24Pp81TwDsGdZOhebI9AHysVPsocAPwmVK9ZGm1YlkHLJ1Ezd3IBsAcIrZtDknWsm8H8tcEy5Ee1nkcQjZ170dWIgsp4TQmjwqDhVd93cg9l6cg+4G/EefTteT4FxkKmWCXBRolAAAAAElFTkSuQmCC").flatMap { UIImage(data: $0) }
+    var body: some View {
+        if let img = Self.noteImage {
+            Image(uiImage: img)
+                .resizable()
+                .scaledToFit()
+                .frame(width: size, height: size)
+        } else {
+            Image(systemName: "music.note")
+                .font(.system(size: size * 0.85, weight: .semibold))
+        }
+    }
+}
+
 private struct ArtworkView: View {
     let image: UIImage?
     let size: CGFloat
@@ -366,6 +410,38 @@ private struct ArtworkView: View {
         }
         .frame(width: size, height: size)
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+    }
+}
+
+// Centered controls: previous / play-pause / next, matching circle style.
+private struct ControlsRow: View {
+    let isPlaying: Bool
+    let palette: WidgetPalette
+    let compact: Bool
+
+    var body: some View {
+        HStack(spacing: compact ? 12 : 16) {
+            Button(intent: PreviousTrackIntent()) {
+                Image(systemName: "backward.fill")
+                    .font(.system(size: compact ? 12 : 14, weight: .semibold))
+                    .foregroundStyle(palette.pillForeground)
+                    .frame(width: compact ? 34 : 40, height: compact ? 34 : 40)
+                    .background(palette.pillBackground, in: Circle())
+            }
+            .buttonStyle(.plain)
+
+            PlayPillButton(isPlaying: isPlaying, palette: palette, compact: compact)
+
+            Button(intent: NextTrackIntent()) {
+                Image(systemName: "forward.fill")
+                    .font(.system(size: compact ? 12 : 14, weight: .semibold))
+                    .foregroundStyle(palette.pillForeground)
+                    .frame(width: compact ? 34 : 40, height: compact ? 34 : 40)
+                    .background(palette.pillBackground, in: Circle())
+            }
+            .buttonStyle(.plain)
+        }
+        .frame(maxWidth: .infinity, alignment: .center)
     }
 }
 
@@ -437,9 +513,7 @@ struct CodaWidgetView: View {
                     placeholderBG: palette.placeholderCardBG
                 )
                 Spacer()
-                Image(systemName: "music.note")
-                    .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(palette.noteIconColor)
+                AppNoteBadge(size: 22)
                     .padding(.top, 2)
             }
 
@@ -460,7 +534,7 @@ struct CodaWidgetView: View {
 
             Spacer(minLength: 8)
 
-            PlayPillButton(isPlaying: entry.isPlaying, palette: palette, compact: true)
+            ControlsRow(isPlaying: entry.isPlaying, palette: palette, compact: true)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding(14)
@@ -479,9 +553,7 @@ struct CodaWidgetView: View {
             VStack(alignment: .leading, spacing: 0) {
                 HStack {
                     Spacer()
-                    Image(systemName: "music.note")
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(palette.noteIconColor)
+                    AppNoteBadge(size: 22)
                 }
 
                 Spacer(minLength: 4)
@@ -501,7 +573,7 @@ struct CodaWidgetView: View {
 
                 Spacer(minLength: 10)
 
-                PlayPillButton(isPlaying: entry.isPlaying, palette: palette, compact: false)
+                ControlsRow(isPlaying: entry.isPlaying, palette: palette, compact: false)
             }
             .frame(maxHeight: .infinity)
         }
@@ -520,9 +592,7 @@ struct CodaWidgetView: View {
                     placeholderBG: palette.placeholderCardBG
                 )
                 Spacer()
-                Image(systemName: "music.note")
-                    .font(.system(size: 22, weight: .semibold))
-                    .foregroundStyle(palette.noteIconColor)
+                AppNoteBadge(size: 26)
                     .padding(.top, 4)
             }
 
@@ -543,7 +613,7 @@ struct CodaWidgetView: View {
 
             Spacer(minLength: 18)
 
-            PlayPillButton(isPlaying: entry.isPlaying, palette: palette, compact: false)
+            ControlsRow(isPlaying: entry.isPlaying, palette: palette, compact: false)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         .padding(20)

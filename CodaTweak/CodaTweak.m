@@ -272,12 +272,32 @@ static void CodaInstallPlayerHooks(void) {
     }
 }
 
+// Send a MediaRemote command to the now-playing app (Coda itself).
+// MRCommand: Play=0 Pause=1 TogglePlayPause=2 Stop=3 NextTrack=4 PreviousTrack=5
+static BOOL CodaSendMediaRemoteCommand(int command) {
+    typedef Boolean (*MRMediaRemoteSendCommandFn)(int, CFDictionaryRef);
+    static MRMediaRemoteSendCommandFn sendFn = NULL;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        void *handle = dlopen(
+            "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote",
+            RTLD_NOW);
+        if (handle) {
+            sendFn = (MRMediaRemoteSendCommandFn)dlsym(
+                handle, "MRMediaRemoteSendCommand");
+        }
+    });
+    if (!sendFn) return NO;
+    return sendFn(command, NULL) ? YES : NO;
+}
+
 static void CodaTogglePlaybackCallback(CFNotificationCenterRef center,
                                        void *observer,
                                        CFStringRef name,
                                        const void *object,
                                        CFDictionaryRef userInfo) {
     dispatch_async(dispatch_get_main_queue(), ^{
+        if (CodaSendMediaRemoteCommand(2)) return; // TogglePlayPause
         id player = gCapturedPlayer;
         if (player) {
             float rate = ((float (*)(id, SEL))objc_msgSend)(player, @selector(rate));
@@ -286,15 +306,27 @@ static void CodaTogglePlaybackCallback(CFNotificationCenterRef center,
             } else {
                 ((void (*)(id, SEL))objc_msgSend)(player, @selector(play));
             }
-            return;
         }
-        // Fallback: private remote-command invoke
-        MPRemoteCommandCenter *cc = [MPRemoteCommandCenter sharedCommandCenter];
-        SEL targetSel = NSSelectorFromString(@"invokeCommandWithEvent:");
-        if ([cc.togglePlayPauseCommand respondsToSelector:targetSel]) {
-            MPRemoteCommandEvent *event = [[MPRemoteCommandEvent alloc] init];
-            ((void (*)(id, SEL, id))objc_msgSend)(cc.togglePlayPauseCommand, targetSel, event);
-        }
+    });
+}
+
+static void CodaNextTrackCallback(CFNotificationCenterRef center,
+                                  void *observer,
+                                  CFStringRef name,
+                                  const void *object,
+                                  CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CodaSendMediaRemoteCommand(4); // NextTrack
+    });
+}
+
+static void CodaPreviousTrackCallback(CFNotificationCenterRef center,
+                                      void *observer,
+                                      CFStringRef name,
+                                      const void *object,
+                                      CFDictionaryRef userInfo) {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        CodaSendMediaRemoteCommand(5); // PreviousTrack
     });
 }
 
@@ -359,6 +391,7 @@ static void CodaTogglePlaybackCallback(CFNotificationCenterRef center,
     NSString *key = _modes[indexPath.row][@"key"];
     for (NSUserDefaults *defaults in CodaAllWidgetDefaults()) {
         [defaults setObject:key forKey:kKeyBackgroundMode];
+        [defaults setDouble:[[NSDate date] timeIntervalSince1970] forKey:kKeyUpdatedAt];
         [defaults synchronize];
     }
     CodaReloadWidgetTimelines();
@@ -514,6 +547,22 @@ static void CodaTweakLiteInit(void) {
         NULL,
         CodaTogglePlaybackCallback,
         (__bridge CFStringRef)kToggleNotification,
+        NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately
+    );
+    CFNotificationCenterAddObserver(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        NULL,
+        CodaNextTrackCallback,
+        CFSTR("coda.widget.next"),
+        NULL,
+        CFNotificationSuspensionBehaviorDeliverImmediately
+    );
+    CFNotificationCenterAddObserver(
+        CFNotificationCenterGetDarwinNotifyCenter(),
+        NULL,
+        CodaPreviousTrackCallback,
+        CFSTR("coda.widget.prev"),
         NULL,
         CFNotificationSuspensionBehaviorDeliverImmediately
     );
