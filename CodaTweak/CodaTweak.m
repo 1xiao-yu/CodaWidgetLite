@@ -383,8 +383,8 @@ static void CodaSyncNowPlayingInfo(NSDictionary *info) {
         NSString *coverKey = [NSString stringWithFormat:@"%@|%@|%@", title, artist, album];
         MPMediaItemArtwork *artwork = info[MPMediaItemPropertyArtwork];
         if (artwork && ![coverKey isEqualToString:gLastCoverKey]) {
-            UIImage *img = [artwork imageWithSize:CGSizeMake(160, 160)];
-            NSData *jpegData = img ? UIImageJPEGRepresentation(img, 0.85) : nil;
+            UIImage *img = [artwork imageWithSize:CGSizeMake(120, 120)];
+            NSData *jpegData = img ? UIImageJPEGRepresentation(img, 0.7) : nil;
             if (jpegData) {
                 BOOL wrote = NO;
                 for (NSString *group in CodaCandidateAppGroups()) {

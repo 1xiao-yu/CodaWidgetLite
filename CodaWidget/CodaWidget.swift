@@ -325,8 +325,21 @@ struct CodaProvider: TimelineProvider {
         var artwork: UIImage?
         for containerURL in CodaSharedConfig.allContainerURLs() {
             let coverURL = containerURL.appendingPathComponent(CodaSharedConfig.coverFilename)
-            if let data = try? Data(contentsOf: coverURL) {
-                artwork = UIImage(data: data)
+            if let data = try? Data(contentsOf: coverURL), data.count < 600_000,
+               let image = UIImage(data: data) {
+                // Downscale: oversized covers can kill the widget process
+                // and freeze it on the previous song.
+                let maxSide: CGFloat = 240
+                let scale = min(1, maxSide / max(image.size.width, image.size.height))
+                if scale < 1 {
+                    let size = CGSize(width: image.size.width * scale,
+                                      height: image.size.height * scale)
+                    artwork = UIGraphicsImageRenderer(size: size).image { _ in
+                        image.draw(in: CGRect(origin: .zero, size: size))
+                    }
+                } else {
+                    artwork = image
+                }
                 break
             }
         }
