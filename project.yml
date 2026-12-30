@@ -1,0 +1,35 @@
+name: CodaWidgetLite
+options:
+  bundleIdPrefix: wow.caicai
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+
+targets:
+  CodaWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: CodaWidget
+        excludes:
+          - "Info.plist"
+          - "coda-widget.entitlements"
+    settings:
+      base:
+        PRODUCT_NAME: CodaWidget
+        PRODUCT_BUNDLE_IDENTIFIER: wow.caicai.coda.widget
+        INFOPLIST_FILE: CodaWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: CodaWidget/coda-widget.entitlements
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "17.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: "YES"
+        GENERATE_INFOPLIST_FILE: "NO"
+        CODE_SIGNING_ALLOWED: "NO"
+        CODE_SIGNING_REQUIRED: "NO"
+        ENABLE_APPINTENTS_METADATA_EXTRACTION: "YES"
+        ARCHS: "arm64"
+    dependencies:
+      - sdk: WidgetKit.framework
+      - sdk: SwiftUI.framework
+      - sdk: AppIntents.framework
