@@ -26,19 +26,63 @@ enum CodaSharedConfig {
     /// URL scheme to open Coda (with optional ?play=1 to resume when suspended)
     static let openAppURL = URL(string: "coda-widget://open")!
 
-    /// Discover the active App Group identifier (supports SideStore/AltStore re-signed groups).
+    /// Signing tools may rename the App Group when the bundle ID changes,
+    /// so enumerate every candidate: groups from embedded.mobileprovision
+    /// (appex and host app), group.<host bundle ID>, the original group,
+    /// and any Info.plist override. Reads scan all candidates.
+    static func candidateAppGroups() -> [String] {
+        var groups: [String] = []
+        func add(_ g: String?) {
+            if let g, !g.isEmpty, !groups.contains(g) { groups.append(g) }
+        }
+        // embedded.mobileprovision in the appex and in the host app
+        var provisionURLs: [URL] = []
+        if let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision") {
+            provisionURLs.append(url)
+        }
+        let hostProvision = Bundle.main.bundleURL
+            .deletingLastPathComponent()   // PlugIns
+            .deletingLastPathComponent()   // Coda.app
+            .appendingPathComponent("embedded.mobileprovision")
+        provisionURLs.append(hostProvision)
+        for url in provisionURLs {
+            guard let data = try? Data(contentsOf: url),
+                  let text = String(data: data, encoding: .isoLatin1),
+                  let start = text.range(of: "<?xml"),
+                  let end = text.range(of: "</plist>"),
+                  start.lowerBound < end.upperBound else { continue }
+            let plistText = String(text[start.lowerBound..<end.upperBound])
+            guard let plistData = plistText.data(using: .utf8),
+                  let plist = try? PropertyListSerialization.propertyList(
+                      from: plistData, options: [], format: nil) as? [String: Any],
+                  let entitlements = plist["Entitlements"] as? [String: Any],
+                  let entitled = entitlements["com.apple.security.application-groups"]
+                      as? [String] else { continue }
+            entitled.forEach { add($0) }
+        }
+        // group.<host bundle ID> (appex ID is host ID + ".widget")
+        if var bundleID = Bundle.main.bundleIdentifier {
+            if bundleID.hasSuffix(".widget") {
+                bundleID = String(bundleID.dropLast(".widget".count))
+            }
+            add("group." + bundleID)
+        }
+        add(primaryAppGroup)
+        add(Bundle.main.object(forInfoDictionaryKey: "CodaAppGroupIdentifier") as? String)
+        return groups
+    }
+
     static func resolvedAppGroupID() -> String {
         let fm = FileManager.default
-        if fm.containerURL(forSecurityApplicationGroupIdentifier: primaryAppGroup) != nil {
-            return primaryAppGroup
-        }
-        // Fallback: inspect embedded entitlements group list if available via Info.plist override
-        if let customGroup = Bundle.main.object(forInfoDictionaryKey: "CodaAppGroupIdentifier") as? String,
-           !customGroup.isEmpty,
-           fm.containerURL(forSecurityApplicationGroupIdentifier: customGroup) != nil {
-            return customGroup
+        for group in candidateAppGroups()
+        where fm.containerURL(forSecurityApplicationGroupIdentifier: group) != nil {
+            return group
         }
         return primaryAppGroup
+    }
+
+    static func allDefaults() -> [UserDefaults] {
+        candidateAppGroups().compactMap { UserDefaults(suiteName: $0) }
     }
 
     static func sharedDefaults() -> UserDefaults? {
@@ -47,6 +91,12 @@ enum CodaSharedConfig {
 
     static func sharedContainerURL() -> URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: resolvedAppGroupID())
+    }
+
+    static func allContainerURLs() -> [URL] {
+        candidateAppGroups().compactMap {
+            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: $0)
+        }
     }
 }
 
@@ -125,20 +175,41 @@ struct CodaProvider: TimelineProvider {
     }
 
     private func loadCurrentEntry() -> CodaEntry {
-        let defaults = CodaSharedConfig.sharedDefaults()
-        let title = (defaults?.string(forKey: CodaSharedConfig.keyTitle) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let artist = (defaults?.string(forKey: CodaSharedConfig.keyArtist) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let album = (defaults?.string(forKey: CodaSharedConfig.keyAlbum) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let isPlaying = defaults?.bool(forKey: CodaSharedConfig.keyIsPlaying) ?? false
+        // Scan every candidate group; use the first that has data.
+        let allDefaults = CodaSharedConfig.allDefaults()
+        var title = ""
+        var artist = ""
+        var album = ""
+        var isPlaying = false
+        for defaults in allDefaults {
+            let t = (defaults.string(forKey: CodaSharedConfig.keyTitle) ?? "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty {
+                title = t
+                artist = (defaults.string(forKey: CodaSharedConfig.keyArtist) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                album = (defaults.string(forKey: CodaSharedConfig.keyAlbum) ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                isPlaying = defaults.bool(forKey: CodaSharedConfig.keyIsPlaying)
+                break
+            }
+        }
 
-        let rawMode = defaults?.string(forKey: CodaSharedConfig.keyBackgroundMode) ?? WidgetBackgroundMode.tint.rawValue
+        var rawMode = WidgetBackgroundMode.tint.rawValue
+        for defaults in allDefaults {
+            if let value = defaults.string(forKey: CodaSharedConfig.keyBackgroundMode) {
+                rawMode = value
+                break
+            }
+        }
         let mode = WidgetBackgroundMode(rawValue: rawMode) ?? .tint
 
         var artwork: UIImage?
-        if let containerURL = CodaSharedConfig.sharedContainerURL() {
+        for containerURL in CodaSharedConfig.allContainerURLs() {
             let coverURL = containerURL.appendingPathComponent(CodaSharedConfig.coverFilename)
             if let data = try? Data(contentsOf: coverURL) {
                 artwork = UIImage(data: data)
+                break
             }
         }
 
@@ -147,7 +218,7 @@ struct CodaProvider: TimelineProvider {
         return CodaEntry(
             date: Date(),
             title: title.isEmpty ? "暂无播放" : title,
-            artist: artist,
+            artist: title.isEmpty ? CodaSharedConfig.resolvedAppGroupID() : artist,
             album: album,
             isPlaying: isPlaying,
             artwork: artwork,

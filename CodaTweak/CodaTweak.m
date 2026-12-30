@@ -14,6 +14,7 @@
 #import <MediaPlayer/MediaPlayer.h>
 #import <objc/runtime.h>
 #import <objc/message.h>
+#import <dlfcn.h>
 
 static NSString * const kPrimaryAppGroup       = @"group.wow.caicai.coda";
 static NSString * const kKeyTitle              = @"title";
@@ -27,37 +28,131 @@ static NSString * const kToggleNotification    = @"coda.widget.toggle";
 
 // MARK: - App Group Resolution
 
-static NSString *CodaResolveAppGroup(void) {
-    static NSString *cachedGroup = nil;
+// Signing tools (LCSign etc.) may rename the App Group when the bundle ID
+// changes, so discover every group this process is actually entitled to:
+// own entitlements (SecTask), embedded.mobileprovision, group.<bundleID>,
+// the original group, and any Info.plist override. Writes go to ALL
+// candidates; the widget reads from all candidates. That way both sides
+// meet in whichever group the signer really provisioned.
+static NSArray<NSString *> *CodaCandidateAppGroups(void) {
+    static NSArray<NSString *> *cached = nil;
     static dispatch_once_t onceToken;
     dispatch_once(&onceToken, ^{
-        NSFileManager *fm = [NSFileManager defaultManager];
-        if ([fm containerURLForSecurityApplicationGroupIdentifier:kPrimaryAppGroup] != nil) {
-            cachedGroup = kPrimaryAppGroup;
-            return;
+        NSMutableOrderedSet<NSString *> *groups = [NSMutableOrderedSet orderedSet];
+
+        // 1. Own entitlements via SecTask (private but present on iOS)
+        typedef CFTypeRef (*SecTaskCreateFromSelfFn)(CFAllocatorRef);
+        typedef CFTypeRef (*SecTaskCopyValueFn)(CFTypeRef, CFStringRef, CFErrorRef *);
+        SecTaskCreateFromSelfFn createFn =
+            (SecTaskCreateFromSelfFn)dlsym(RTLD_DEFAULT, "SecTaskCreateFromSelf");
+        SecTaskCopyValueFn copyFn =
+            (SecTaskCopyValueFn)dlsym(RTLD_DEFAULT, "SecTaskCopyValueForEntitlement");
+        if (createFn && copyFn) {
+            CFTypeRef task = createFn(kCFAllocatorDefault);
+            if (task) {
+                CFTypeRef value = copyFn(task,
+                    CFSTR("com.apple.security.application-groups"), NULL);
+                if (value) {
+                    if (CFGetTypeID(value) == CFArrayGetTypeID()) {
+                        for (id g in (__bridge NSArray *)value) {
+                            if ([g isKindOfClass:[NSString class]]) [groups addObject:g];
+                        }
+                    }
+                    CFRelease(value);
+                }
+                CFRelease(task);
+            }
         }
-        // Fallback: inspect Info.plist custom override if re-signed with a custom group
-        NSString *override = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"CodaAppGroupIdentifier"];
-        if (override.length > 0 && [fm containerURLForSecurityApplicationGroupIdentifier:override] != nil) {
-            cachedGroup = override;
-            return;
+
+        // 2. embedded.mobileprovision entitlements
+        NSString *provPath = [[NSBundle mainBundle] pathForResource:@"embedded"
+                                                             ofType:@"mobileprovision"];
+        NSData *provData = provPath ? [NSData dataWithContentsOfFile:provPath] : nil;
+        if (provData.length > 0) {
+            NSString *text = [[NSString alloc] initWithData:provData
+                                                   encoding:NSISOLatin1StringEncoding];
+            NSRange start = [text rangeOfString:@"<?xml"];
+            NSRange end = [text rangeOfString:@"</plist>"];
+            if (start.location != NSNotFound && end.location != NSNotFound &&
+                end.location > start.location) {
+                NSString *plistText = [text substringWithRange:
+                    NSMakeRange(start.location,
+                                end.location + end.length - start.location)];
+                NSData *plistData = [plistText dataUsingEncoding:NSUTF8StringEncoding];
+                id plist = [NSPropertyListSerialization
+                    propertyListWithData:plistData
+                                 options:NSPropertyListImmutable
+                                  format:NULL
+                                   error:NULL];
+                id entitled = plist[@"Entitlements"][@"com.apple.security.application-groups"];
+                if ([entitled isKindOfClass:[NSArray class]]) {
+                    for (id g in entitled) {
+                        if ([g isKindOfClass:[NSString class]]) [groups addObject:g];
+                    }
+                }
+            }
         }
-        cachedGroup = kPrimaryAppGroup;
+
+        // 3. Derived / known candidates
+        NSString *bundleID = [NSBundle mainBundle].bundleIdentifier;
+        if (bundleID.length > 0) {
+            [groups addObject:[@"group." stringByAppendingString:bundleID]];
+        }
+        [groups addObject:kPrimaryAppGroup];
+        NSString *override = [[NSBundle mainBundle]
+            objectForInfoDictionaryKey:@"CodaAppGroupIdentifier"];
+        if (override.length > 0) [groups addObject:override];
+
+        cached = [groups.array copy];
     });
-    return cachedGroup;
+    return cached;
+}
+
+static NSString *CodaResolveAppGroup(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *group in CodaCandidateAppGroups()) {
+        if ([fm containerURLForSecurityApplicationGroupIdentifier:group] != nil) {
+            return group;
+        }
+    }
+    return kPrimaryAppGroup;
+}
+
+static NSArray<NSUserDefaults *> *CodaAllWidgetDefaults(void) {
+    NSMutableArray<NSUserDefaults *> *list = [NSMutableArray array];
+    for (NSString *group in CodaCandidateAppGroups()) {
+        NSUserDefaults *d = [[NSUserDefaults alloc] initWithSuiteName:group];
+        if (d) [list addObject:d];
+    }
+    return list;
 }
 
 static NSUserDefaults *CodaWidgetDefaults(void) {
     return [[NSUserDefaults alloc] initWithSuiteName:CodaResolveAppGroup()];
 }
 
+static NSString *CodaGroupDiagnostic(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableString *s = [NSMutableString stringWithFormat:
+        @"Bundle ID：%@\n当前共享组：%@\n候选组（✓=容器可达）：",
+        [NSBundle mainBundle].bundleIdentifier ?: @"?",
+        CodaResolveAppGroup()];
+    for (NSString *group in CodaCandidateAppGroups()) {
+        BOOL ok = [fm containerURLForSecurityApplicationGroupIdentifier:group] != nil;
+        [s appendFormat:@"\n%@ %@", ok ? @"✓" : @"✗", group];
+    }
+    return s;
+}
+
 static NSString *CodaCurrentBackgroundMode(void) {
-    NSString *mode = [CodaWidgetDefaults() stringForKey:kKeyBackgroundMode];
-    if ([mode isEqualToString:@"system"] ||
-        [mode isEqualToString:@"dark"] ||
-        [mode isEqualToString:@"light"] ||
-        [mode isEqualToString:@"tint"]) {
-        return mode;
+    for (NSUserDefaults *defaults in CodaAllWidgetDefaults()) {
+        NSString *mode = [defaults stringForKey:kKeyBackgroundMode];
+        if ([mode isEqualToString:@"system"] ||
+            [mode isEqualToString:@"dark"] ||
+            [mode isEqualToString:@"light"] ||
+            [mode isEqualToString:@"tint"]) {
+            return mode;
+        }
     }
     return @"tint"; // Default: 融色模式
 }
@@ -85,39 +180,43 @@ static NSString *gLastCoverKey = nil;
 static void CodaSyncNowPlayingInfo(NSDictionary *info) {
     if (!info) return;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-        NSUserDefaults *defaults = CodaWidgetDefaults();
-        if (!defaults) return;
-
         NSString *title  = info[MPMediaItemPropertyTitle] ?: @"";
         NSString *artist = info[MPMediaItemPropertyArtist] ?: @"";
         NSString *album  = info[MPMediaItemPropertyAlbumTitle] ?: @"";
         NSNumber *rate   = info[MPNowPlayingInfoPropertyPlaybackRate];
         BOOL isPlaying   = rate ? (rate.doubleValue > 0.01) : NO;
+        double updatedAt = [[NSDate date] timeIntervalSince1970];
 
-        [defaults setObject:title forKey:kKeyTitle];
-        [defaults setObject:artist forKey:kKeyArtist];
-        [defaults setObject:album forKey:kKeyAlbum];
-        [defaults setBool:isPlaying forKey:kKeyIsPlaying];
-        [defaults setDouble:[[NSDate date] timeIntervalSince1970] forKey:kKeyUpdatedAt];
+        // Write to every candidate group; the widget reads from all of them.
+        for (NSUserDefaults *defaults in CodaAllWidgetDefaults()) {
+            [defaults setObject:title forKey:kKeyTitle];
+            [defaults setObject:artist forKey:kKeyArtist];
+            [defaults setObject:album forKey:kKeyAlbum];
+            [defaults setBool:isPlaying forKey:kKeyIsPlaying];
+            [defaults setDouble:updatedAt forKey:kKeyUpdatedAt];
+            [defaults synchronize];
+        }
 
         // Persist compressed cover image only when the track changes
         NSString *coverKey = [NSString stringWithFormat:@"%@|%@|%@", title, artist, album];
         MPMediaItemArtwork *artwork = info[MPMediaItemPropertyArtwork];
         if (artwork && ![coverKey isEqualToString:gLastCoverKey]) {
             UIImage *img = [artwork imageWithSize:CGSizeMake(240, 240)];
-            if (img) {
-                NSData *jpegData = UIImageJPEGRepresentation(img, 0.85);
-                NSURL *containerURL = [[NSFileManager defaultManager]
-                    containerURLForSecurityApplicationGroupIdentifier:CodaResolveAppGroup()];
-                if (jpegData && containerURL) {
-                    NSURL *coverURL = [containerURL URLByAppendingPathComponent:kCoverFilename];
-                    [jpegData writeToURL:coverURL atomically:YES];
-                    gLastCoverKey = coverKey;
+            NSData *jpegData = img ? UIImageJPEGRepresentation(img, 0.85) : nil;
+            if (jpegData) {
+                BOOL wrote = NO;
+                for (NSString *group in CodaCandidateAppGroups()) {
+                    NSURL *containerURL = [[NSFileManager defaultManager]
+                        containerURLForSecurityApplicationGroupIdentifier:group];
+                    if (containerURL) {
+                        NSURL *coverURL = [containerURL
+                            URLByAppendingPathComponent:kCoverFilename];
+                        if ([jpegData writeToURL:coverURL atomically:YES]) wrote = YES;
+                    }
                 }
+                if (wrote) gLastCoverKey = coverKey;
             }
         }
-
-        [defaults synchronize];
         dispatch_async(dispatch_get_main_queue(), ^{
             CodaReloadWidgetTimelines();
         });
@@ -188,7 +287,7 @@ static void CodaTogglePlaybackCallback(CFNotificationCenterRef center,
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return @"修改后立即刷新桌面小组件。";
+    return [@"修改后立即刷新桌面小组件。\n\n" stringByAppendingString:CodaGroupDiagnostic()];
 }
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -208,9 +307,10 @@ static void CodaTogglePlaybackCallback(CFNotificationCenterRef center,
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     NSString *key = _modes[indexPath.row][@"key"];
-    NSUserDefaults *defaults = CodaWidgetDefaults();
-    [defaults setObject:key forKey:kKeyBackgroundMode];
-    [defaults synchronize];
+    for (NSUserDefaults *defaults in CodaAllWidgetDefaults()) {
+        [defaults setObject:key forKey:kKeyBackgroundMode];
+        [defaults synchronize];
+    }
     CodaReloadWidgetTimelines();
     [tableView reloadData];
 }
