@@ -1,0 +1,74 @@
+name: Build CodaWidgetLite
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  build:
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build CodaWidget.appex (arm64, unsigned)
+        run: |
+          xcodebuild \
+            -project CodaWidgetLite.xcodeproj \
+            -scheme CodaWidget \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            ONLY_ACTIVE_ARCH=NO \
+            build
+
+      - name: Compile CodaTweak.dylib (arm64)
+        run: |
+          mkdir -p build/out
+          xcrun -sdk iphoneos clang \
+            -dynamiclib \
+            -arch arm64 \
+            -mios-version-min=16.0 \
+            -fobjc-arc \
+            -O2 \
+            -framework UIKit \
+            -framework Foundation \
+            -framework MediaPlayer \
+            -weak_framework WidgetKit \
+            -install_name @executable_path/Frameworks/CodaTweak.dylib \
+            CodaTweak/CodaTweak.m \
+            -o build/out/CodaTweak.dylib
+
+      - name: Collect outputs
+        run: |
+          APPEX_PATH="$(find build/DerivedData -name 'CodaWidget.appex' -type d | head -n 1)"
+          if [ -z "$APPEX_PATH" ]; then
+            echo "ERROR: CodaWidget.appex not found"
+            exit 1
+          fi
+          cp -R "$APPEX_PATH" build/out/CodaWidget.appex
+          cd build/out
+          zip -r -q CodaWidget.appex.zip CodaWidget.appex
+          ls -lh CodaTweak.dylib CodaWidget.appex.zip
+
+      - name: Upload CodaWidgetLite artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: CodaWidgetLite-outputs
+          path: |
+            build/out/CodaTweak.dylib
+            build/out/CodaWidget.appex.zip
+          retention-days: 30
